@@ -2,6 +2,10 @@
 
 What changed in each version of `@sharadox/invoice-web-library`, newest first.
 
+## 0.2.0
+
+The invoices: one InvoicingProvider interface with InvoiceXpress v3, Moloni v1 (OAuth2), recorded (documents made elsewhere, such as Sage 50c) and memory providers; drafts issued once and retried; credit notes, receipts, cancel, email, PDFs as files, the SAF-T month; the tables, the operations for agents, the invoices table and the record form.
+
 ## 0.1.0
 
 Started from the Sharadox library template: the scaffold, its license and the branch flow.
