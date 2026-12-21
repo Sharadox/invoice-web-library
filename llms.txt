@@ -8,3 +8,12 @@ This file describes the repository itself, for language models and agents.
 - Agents: AGENTS.md (purpose, layout, commands, rules, how its specialist agent works); the workspace guide is https://github.com/Sharadox/sharadox-tool/blob/index/AGENTS.md
 - Commands: pnpm install, pnpm test:unit, pnpm build, pnpm lint, pnpm type-check, pnpm verify
 - License: Sharadox Open Source License (Licença de Código Aberto Sharadox) 0.3.0; LICENSE.md links the binding Portuguese text (source/license/portuguese.md) and the English translation (source/license/english.md)
+
+## What it does
+
+- One `InvoicingProvider` interface (issue invoice, invoice-receipt, credit note, receipt; PDF; email; cancel; SAF-T month) with capabilities; providers: InvoiceXpress v3 (`invoice-express-provider`, API key), Moloni v1 (`moloni-provider`, OAuth2 via `moloni-grant`; no email or SAF-T in its API), `recorded` (documents made elsewhere, e.g. Sage 50c, typed in with number, ATCUD and PDF), `memory` (tests).
+- Documents are planned as drafts (`planInvoice`), issued idempotently (`issueDraftInvoice`, `issueInvoice`), retried hourly (`retryDraftInvoices`), recorded (`recordInvoice`), canceled (`cancelInvoice`, same day only for provider documents), sent (`sendInvoice`), their PDF stored as a file-web-library file (`readInvoicePdf`), listed (`listInvoices`).
+- Operations for agents: `createInvoiceOperations(options)` → invoice-list, invoice-read, invoice-issue, invoice-credit, invoice-record, invoice-cancel, invoice-pdf-read, invoice-send, invoice-saft-export (zod input and output, refusals as `{ "refused": reason }`).
+- Tables in the `platform` schema: invoice, its type tables, its origin tables (invoice_draft, invoice_invoice_express, invoice_moloni, invoice_memory, invoice_recorded), invoice_line, invoice_credit_note_of, invoice_receipt_of, invoice_file, invoice_issue_failed, invoice_canceled, invoice_sent.
+- Screens: `InvoiceTable`, `InvoiceRecordForm`, words in English and Portuguese (`invoice-words`).
+- Adding a provider: README, "Adding a provider".

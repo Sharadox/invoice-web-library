@@ -6,6 +6,23 @@ The guide for any agent (or person) working in this repository. It is vendor-neu
 
 Invoices for web applications: invoices, receipts and credit notes through a certified invoicing provider, or recorded from elsewhere, behind one provider interface.
 
+## Where it fits
+
+A library of the platform (see the workspace's `plan/2026-12-21-platform.md`, D5 Invoices, the Invoicing research and
+the Money section): it holds no other domain library's code (the client comes from the party library through the
+injected `readCustomer`; its id and the PDF's file are plain references, `INVOICE_OUTSIDE_REFERENCES`). Its tables
+follow the workspace's Database rules, built with database-web-library's helpers; its migrations are forward only.
+Every action is also an operation in `invoice-operation`; every screen's words are in `invoice-words`.
+
+- **The provider interface** (`invoicing-provider`) is the seam: a provider is one module, its stand-in and a
+  migration adding its origin table (README, "Adding a provider"). Providers are tested against their documented
+  requests and answers through a stand-in `fetch` (`test-invoice-express`, `test-moloni`), never the network, and
+  never with a real key.
+- **A legal document is never made here:** the provider makes it, or it is recorded from elsewhere. Totals stored are
+  the provider's own once issued.
+- **Never twice:** plan (draft) first, then issue outside any transaction with the invoice id as the provider's
+  idempotency key; failures are recorded and retried.
+
 ## Layout
 
 - `source/`: the code, one thing per folder named after it (`index.ts(x)`, with `type.ts`, `index.module.scss`, `unit-test.ts(x)`, `benchmark-test.ts` beside it); imports use the package name (`@sharadox/<repository>/…`), never `@/`

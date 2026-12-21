@@ -1,0 +1,164 @@
+"use client";
+import { useMemo, useState } from "react";
+import { Button } from "@sharadox/interface-web-library/button";
+import { Card } from "@sharadox/interface-web-library/card";
+import { DateField } from "@sharadox/interface-web-library/date-field";
+import { useScreenAction } from "@sharadox/interface-web-library/screen-action";
+import { Select } from "@sharadox/interface-web-library/select";
+import { TextField } from "@sharadox/interface-web-library/text-field";
+import { FileDrop } from "@sharadox/file-web-library/file-drop";
+import { MoneyField } from "@sharadox/money-web-library/money-field";
+import { createMoney } from "@sharadox/money-web-library/money";
+import { explainInvoiceRefusal, INVOICE_WORDS, pdfDropWords, say } from "@sharadox/invoice-web-library/invoice-words";
+import styles from "./index.module.scss";
+import type { InvoiceRecordFormProperties } from "@sharadox/invoice-web-library/invoice-record-form/type";
+
+/** The locale's number and date format. */
+const FORMAT_LOCALES = { en: "en-GB", pt: "pt-PT" } as const;
+
+/** The kinds typed in by hand here (credit notes and receipts are recorded against their invoice, by the API). */
+const KINDS = ["invoice-receipt", "invoice"] as const;
+
+/**
+ * The "record an invoice" form, for documents made in another invoicing program (Sage 50c): Type, Number and ATCUD as
+ * printed, Date, Total and VAT, and the PDF (dropped or chosen, uploaded with file-web-library), then Record, with a
+ * spinner while it saves and a notification of the result. Refused documents keep what was typed; a recorded one
+ * empties the form. Record waits for the PDF.
+ *
+ * @example
+ * <InvoiceRecordForm locale="pt" customerPartyId={party.id} currency="EUR" today="2027-03-29"
+ *   createUpload={createUpload} completeUpload={completeUpload} onRecord={recordClientInvoice} />
+ */
+export function InvoiceRecordForm({
+  locale,
+  customerPartyId,
+  currency,
+  onRecord,
+  today,
+  createUpload,
+  completeUpload,
+  send,
+  title,
+}: InvoiceRecordFormProperties) {
+  const [pending, setPending] = useState(false);
+  const [fileId, setFileId] = useState<string | null>(null);
+  const [round, setRound] = useState(0);
+  const words = useMemo(
+    () => ({
+      done: say(INVOICE_WORDS.invoice.recorded, locale),
+      failed: say(INVOICE_WORDS.common.failed, locale),
+      explain: (refusal: { reason: string }) => explainInvoiceRefusal(refusal, locale),
+    }),
+    [locale],
+  );
+  const run = useScreenAction(words);
+  const formatLocale = FORMAT_LOCALES[locale];
+  const amount = (data: FormData, name: string) => createMoney(Number(data.get(name)), currency);
+  return (
+    <Card
+      title={title ?? say(INVOICE_WORDS.invoice.record, locale)}
+      description={say(INVOICE_WORDS.invoice.recordText, locale)}
+    >
+      <form
+        key={round}
+        className={styles.form}
+        onSubmit={async (event) => {
+          event.preventDefault();
+          const data = new FormData(event.currentTarget);
+          setPending(true);
+          const recorded = await run(() =>
+            onRecord({
+              kind: data.get("kind") as (typeof KINDS)[number],
+              customerPartyId,
+              number: String(data.get("number")),
+              atcud: String(data.get("atcud")),
+              issuedOn: String(data.get("issuedOn")),
+              total: amount(data, "total"),
+              tax: amount(data, "tax"),
+              fileId: fileId!,
+            }),
+          );
+          setPending(false);
+          if (recorded) {
+            setFileId(null);
+            setRound((value) => value + 1);
+          }
+        }}
+      >
+        <div className={styles.fields}>
+          <Select
+            label={say(INVOICE_WORDS.field.kind, locale)}
+            name="kind"
+            defaultValue={KINDS[0]}
+            options={KINDS.map((kind) => ({ value: kind, label: say(INVOICE_WORDS.kind[kind], locale) }))}
+          />
+          <TextField
+            label={say(INVOICE_WORDS.field.number, locale)}
+            name="number"
+            required
+            maxLength={60}
+            autoComplete="off"
+            hint={say(INVOICE_WORDS.field.numberHint, locale)}
+          />
+          <TextField
+            label={say(INVOICE_WORDS.field.atcud, locale)}
+            name="atcud"
+            required
+            maxLength={60}
+            autoComplete="off"
+          />
+          <DateField
+            label={say(INVOICE_WORDS.field.issuedOn, locale)}
+            name="issuedOn"
+            locale={formatLocale}
+            defaultValue={today}
+            max={today}
+            today={today}
+            required
+            words={{
+              previousMonth: say(INVOICE_WORDS.common.previousMonth, locale),
+              nextMonth: say(INVOICE_WORDS.common.nextMonth, locale),
+              chooseDate: say(INVOICE_WORDS.common.chooseDate, locale),
+            }}
+          />
+          <MoneyField
+            label={say(INVOICE_WORDS.field.total, locale)}
+            name="total"
+            currency={currency}
+            locale={formatLocale}
+            required
+            invalidError={say(INVOICE_WORDS.field.invalidAmount, locale)}
+          />
+          <MoneyField
+            label={say(INVOICE_WORDS.field.tax, locale)}
+            name="tax"
+            currency={currency}
+            locale={formatLocale}
+            required
+            invalidError={say(INVOICE_WORDS.field.invalidAmount, locale)}
+          />
+        </div>
+        <FileDrop
+          accept="application/pdf"
+          createUpload={createUpload}
+          completeUpload={completeUpload}
+          send={send}
+          disabled={pending}
+          onUploaded={(file) => setFileId(file.fileId)}
+          words={pdfDropWords(locale)}
+        />
+        <div className={styles.actions}>
+          <Button
+            type="submit"
+            look="primary"
+            disabled={!fileId}
+            pending={pending}
+            pendingLabel={say(INVOICE_WORDS.common.saving, locale)}
+          >
+            {say(INVOICE_WORDS.invoice.record, locale)}
+          </Button>
+        </div>
+      </form>
+    </Card>
+  );
+}
