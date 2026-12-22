@@ -65,8 +65,10 @@ async function lockSource(transaction: Kysely<InvoiceDatabase>, invoiceId: strin
  * (the caller's, when it is in one), without calling the provider: `issueDraftInvoice` does, after the commit (a
  * provider call never holds a transaction open, and a draft that fails is retried by `retryDraftInvoices`). A credit
  * note never credits more than its invoice's total, nor receipts cover more than it; both lock the invoice first, and
- * need it issued by this provider (a credit note may also credit a document made elsewhere, by its number). Answers
- * the id. Refusals: `provider-records-only`, `invoice-missing`, `invoice-draft`, `invoice-canceled`,
+ * need it issued by this provider (a credit note may also credit a document made elsewhere, by its number). A provider
+ * that can't issue (`recorded`) plans too: its draft waits in Finance's To Invoice list (`listInvoices` of drafts) for
+ * the document made elsewhere (`recordInvoice` with `draftInvoiceId`), so recording a payment never depends on its
+ * document. Answers the id. Refusals: `invoice-missing`, `invoice-draft`, `invoice-canceled`,
  * `invoice-not-creditable`, `invoice-not-payable`, `provider-other`, `lines-invalid`, `amount-invalid`,
  * `date-invalid`, `reason-invalid`, `payment-method-invalid`, `credit-exceeded`, `payment-exceeded`.
  *
@@ -79,7 +81,6 @@ export async function planInvoice(
   options: InvoiceOptions,
 ): Promise<string> {
   const { provider, configuration } = options;
-  if (!provider.capabilities.includes("issue")) throw new InvoiceRefusal("provider-records-only");
   const issuedOn = plan.issuedOn ?? invoiceToday(options);
   if (!isDate(issuedOn)) throw new InvoiceRefusal("date-invalid");
   let lines: ProviderLine[] = [];

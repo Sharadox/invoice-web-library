@@ -1,7 +1,10 @@
 import { afterAll, beforeAll, expect, test } from "vitest";
 import { createTestPdf } from "@sharadox/file-web-library/test-pdf";
 import { insertFile } from "@sharadox/file-web-library/file-record";
+import { createMoney } from "@sharadox/money-web-library/money";
 import { createInvoiceOperations } from "@sharadox/invoice-web-library/invoice-operation";
+import { planInvoice } from "@sharadox/invoice-web-library/invoice-plan";
+import { createRecordedInvoicingProvider } from "@sharadox/invoice-web-library/recorded-provider";
 import { createTestInvoiceDatabase } from "@sharadox/invoice-web-library/test-invoice-database";
 import { createTestInvoiceOptions } from "@sharadox/invoice-web-library/test-invoice-options";
 import type { TestInvoiceDatabase } from "@sharadox/invoice-web-library/test-invoice-database/type";
@@ -89,4 +92,42 @@ test("an agent issues, reads, lists, credits, sends, reads the PDF, cancels and 
     fileId,
   });
   expect(recorded.origin).toBe("recorded");
+});
+
+test("an agent records the document made elsewhere for a queued draft; issuing at once is refused", async () => {
+  const operations = createInvoiceOperations(
+    createTestInvoiceOptions(memory, { provider: createRecordedInvoicingProvider() }),
+  );
+  const lines = [{ description: "Sofa", quantity: 1, unitAmount: createMoney(5000, "EUR"), taxRateBasisPoints: 2300 }];
+  const issue = operations["invoice-issue"];
+  await expect(
+    issue.run(memory.database, issue.input.parse({ kind: "invoice-receipt", customerPartyId: CLIENT, lines })),
+  ).rejects.toMatchObject({ reason: "provider-records-only" });
+  const draftInvoiceId = await planInvoice(
+    memory.database,
+    { kind: "invoice-receipt", customerPartyId: CLIENT, lines },
+    createTestInvoiceOptions(memory, { provider: createRecordedInvoicingProvider() }),
+  );
+  const { fileId } = await insertFile(memory.files, { thing: "invoice", contentType: "application/pdf", byteSize: 1 });
+  const record = operations["invoice-record"];
+  const recorded = record.output.parse(
+    await record.run(
+      memory.database,
+      record.input.parse({
+        draftInvoiceId,
+        number: "FR 2026/10",
+        atcud: "AB-10",
+        issuedOn: "2026-12-02",
+        total: { amount: 5000, currency: "EUR" },
+        tax: { amount: 935, currency: "EUR" },
+        fileId,
+      }),
+    ),
+  );
+  expect(recorded).toMatchObject({
+    id: draftInvoiceId,
+    kind: "invoice-receipt",
+    origin: "recorded",
+    number: "FR 2026/10",
+  });
 });
