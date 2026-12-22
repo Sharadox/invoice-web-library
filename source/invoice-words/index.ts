@@ -33,6 +33,10 @@ const REFUSAL: Record<InvoiceRefusalReason, InvoiceText> = {
   "file-in-use": { en: "That PDF belongs to another document.", pt: "Esse PDF pertence a outro documento." },
   "file-not-pdf": { en: "The file must be a PDF.", pt: "O ficheiro tem de ser um PDF." },
   "invoice-draft": { en: "That document hasn't been issued yet.", pt: "Esse documento ainda não foi emitido." },
+  "invoice-not-draft": {
+    en: "That document is already issued.",
+    pt: "Esse documento já foi emitido.",
+  },
   "invoice-canceled": { en: "That document is canceled.", pt: "Esse documento está anulado." },
   "invoice-not-creditable": {
     en: "Only invoices and invoice-receipts can be credited.",

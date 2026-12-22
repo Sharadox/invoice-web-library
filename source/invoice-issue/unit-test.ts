@@ -272,13 +272,6 @@ test("what isn't a document to plan is refused before anything is stored", async
     [{ kind: "receipt", paidInvoiceId: CLIENT, amount: euros(100), paymentMethod: "Card" }, "payment-method-invalid"],
   ] as const)
     await expect(planInvoice(memory.database, plan as never, options), reason).rejects.toMatchObject({ reason });
-  await expect(
-    planInvoice(
-      memory.database,
-      { kind: "invoice", customerPartyId: CLIENT, lines: LINES },
-      { ...options, provider: createRecordedInvoicingProvider() },
-    ),
-  ).rejects.toMatchObject({ reason: "provider-records-only" });
   expect(await count()).toBe(before);
 });
 
@@ -372,4 +365,79 @@ test("two attempts at once keep the first answer only", async () => {
   const invoice = await issueDraftInvoice(memory.database, id, { ...options, provider: slow });
   expect(invoice).toMatchObject({ state: "issued", atcud: "LATER" });
   expect(provider.documents.size).toBe(1);
+});
+
+test("a provider that can't issue still plans: the draft names it, queued for the documents made elsewhere", async () => {
+  const options = createTestInvoiceOptions(memory, { provider: createRecordedInvoicingProvider() });
+  const id = await planInvoice(
+    memory.database,
+    { kind: "invoice-receipt", customerPartyId: CLIENT, lines: LINES },
+    options,
+  );
+  const draft = await issueDraftInvoice(memory.database, id, options);
+  expect(draft).toMatchObject({ state: "draft", origin: "draft", providerIdentifier: "recorded", total: euros(22299) });
+  expect(draft.failures).toEqual([{ messageIdentifier: "provider-unsupported", at: expect.any(Date) }]);
+  expect(options.events).toEqual([
+    { type: "invoice-failed", invoice: draft, messageIdentifier: "provider-unsupported" },
+  ]);
+});
+
+test("issuing at once with a provider that can't issue is refused before anything is stored", async () => {
+  const options = createTestInvoiceOptions(memory, { provider: createRecordedInvoicingProvider() });
+  const count = async () =>
+    Number((await sql<{ count: string }>`select count(*) from invoice`.execute(memory.database)).rows[0]!.count);
+  const before = await count();
+  await expect(
+    issueInvoice(memory.database, { kind: "invoice", customerPartyId: CLIENT, lines: LINES }, options),
+  ).rejects.toMatchObject({ reason: "provider-records-only" });
+  expect(await count()).toBe(before);
+  expect(options.events).toEqual([]);
+});
+
+test("a provider that can issue adopts the drafts of one that couldn't, but never a receipt of theirs nor another provider's", async () => {
+  const recordedOptions = createTestInvoiceOptions(memory, { provider: createRecordedInvoicingProvider() });
+  const queued = await planInvoice(
+    memory.database,
+    { kind: "invoice", customerPartyId: CLIENT, lines: LINES },
+    recordedOptions,
+  );
+  const { fileId } = await insertFile(memory.files, { thing: "invoice", contentType: "application/pdf", byteSize: 1 });
+  const madeElsewhere = await recordInvoice(
+    memory.database,
+    {
+      kind: "invoice",
+      customerPartyId: CLIENT,
+      number: "FT 2027/900",
+      atcud: "AB-900",
+      issuedOn: "2027-03-01",
+      total: euros(10000),
+      tax: euros(1870),
+      fileId,
+    },
+    recordedOptions,
+  );
+  const queuedReceipt = await planInvoice(
+    memory.database,
+    { kind: "receipt", paidInvoiceId: madeElsewhere.id, amount: euros(5000), paymentMethod: "card" },
+    recordedOptions,
+  );
+  const provider = createMemoryInvoicingProvider();
+  const options = createTestInvoiceOptions(memory, { provider });
+  const issued = await issueDraftInvoice(memory.database, queued, options);
+  expect(issued).toMatchObject({ state: "issued", origin: "memory", providerIdentifier: "memory", number: "FT M/1" });
+  expect(options.events.map(({ type }) => type)).toEqual(["invoice-issued"]);
+  await expect(issueDraftInvoice(memory.database, queuedReceipt, options)).rejects.toMatchObject({
+    reason: "provider-other",
+  });
+  const moloni = createMemoryInvoicingProvider();
+  (moloni as { identifier: string }).identifier = "moloni";
+  const other = await planInvoice(
+    memory.database,
+    { kind: "invoice", customerPartyId: CLIENT, lines: LINES },
+    { ...options, provider: moloni },
+  );
+  await expect(issueDraftInvoice(memory.database, other, options)).rejects.toMatchObject({ reason: "provider-other" });
+  await expect(issueDraftInvoice(memory.database, other, recordedOptions)).rejects.toMatchObject({
+    reason: "provider-other",
+  });
 });

@@ -2,6 +2,10 @@
 
 What changed in each version of `@sharadox/invoice-web-library`, newest first.
 
+## 0.2.4
+
+Recording a payment never depends on its document any more: with a provider that can't issue (recorded), planInvoice plans a draft (To Invoice) instead of refusing, retryDraftInvoices tries nothing, an issuing provider set up later takes such drafts over (but receipts), and recordInvoice (and invoice-record) turns a queued draft into the document made elsewhere with draftInvoiceId. New refusal invoice-not-draft.
+
 ## 0.2.3
 
 interface-web-library 0.5.3: one copy.

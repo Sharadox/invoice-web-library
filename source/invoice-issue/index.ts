@@ -9,7 +9,11 @@ import type { InvoiceDatabase } from "@sharadox/invoice-web-library/invoice-data
 import type { InvoiceOptions } from "@sharadox/invoice-web-library/invoice-options/type";
 import type { InvoicePlan } from "@sharadox/invoice-web-library/invoice-plan/type";
 import type { Invoice } from "@sharadox/invoice-web-library/invoice/type";
-import type { IssuedDocument, ProviderDocument } from "@sharadox/invoice-web-library/invoicing-provider/type";
+import type {
+  InvoicingProvider,
+  IssuedDocument,
+  ProviderDocument,
+} from "@sharadox/invoice-web-library/invoicing-provider/type";
 
 /** Reads a document that must exist. */
 async function mustRead(database: Kysely<InvoiceDatabase>, invoiceId: string, currency: string): Promise<Invoice> {
@@ -17,6 +21,18 @@ async function mustRead(database: Kysely<InvoiceDatabase>, invoiceId: string, cu
   if (!invoice) throw new InvoiceRefusal("invoice-missing");
   return invoice;
 }
+
+/** Every provider that issues: a provider that can't has no origin table of its own. */
+const ISSUING_PROVIDERS: readonly string[] = Object.keys(INVOICE_ISSUED_TABLES);
+
+/**
+ * Whether a provider that issues may take over a draft planned under one that couldn't (a company that set up an
+ * issuing provider since): any but a receipt, which pays a document made elsewhere that this provider never issued.
+ */
+const isAdoptable = (invoice: Invoice, provider: InvoicingProvider) =>
+  provider.capabilities.includes("issue") &&
+  !ISSUING_PROVIDERS.includes(invoice.providerIdentifier) &&
+  invoice.kind !== "receipt";
 
 /** What the provider is asked to issue for a draft. */
 async function askProvider(database: Kysely<InvoiceDatabase>, invoice: Invoice, options: InvoiceOptions) {
@@ -101,8 +117,11 @@ async function storeIssued(
  * becomes the provider's row (number, ATCUD, id, permalink) and the totals become the provider's (the legal
  * document's); `invoice-issued` follows. A provider failure is recorded (`invoice_issue_failed`, its identifier) and
  * the draft stays for `retryDraftInvoices`; `invoice-failed` follows, and the draft is answered. A document that
- * isn't a draft is answered as it is. Refusals: `invoice-missing`, `invoice-canceled`, `provider-other` (another
- * provider was to issue it).
+ * isn't a draft is answered as it is. A provider that can't issue (`recorded`) fails each time as
+ * `provider-unsupported` (recorded, `invoice-failed`), its draft kept for the document made elsewhere. A provider that
+ * issues takes over a draft planned under one that couldn't (its draft then names this provider), except a receipt.
+ * Refusals: `invoice-missing`, `invoice-canceled`, `provider-other` (another provider that issues was to issue it, or
+ * a receipt planned under one that couldn't).
  *
  * @example
  * const invoice = await issueDraftInvoice(database, invoiceId, options);
@@ -117,7 +136,15 @@ export async function issueDraftInvoice(
   const invoice = await mustRead(database, invoiceId, configuration.currency);
   if (invoice.state === "canceled") throw new InvoiceRefusal("invoice-canceled");
   if (invoice.origin !== "draft") return invoice;
-  if (invoice.providerIdentifier !== provider.identifier) throw new InvoiceRefusal("provider-other");
+  if (invoice.providerIdentifier !== provider.identifier) {
+    if (!isAdoptable(invoice, provider)) throw new InvoiceRefusal("provider-other");
+    await database
+      .updateTable("invoice_draft")
+      .set({ provider_identifier: provider.identifier })
+      .where("invoice_id", "=", invoiceId)
+      .execute();
+    invoice.providerIdentifier = provider.identifier;
+  }
   let issued: IssuedDocument;
   try {
     issued = await askProvider(database, invoice, options);
@@ -140,7 +167,8 @@ export async function issueDraftInvoice(
 /**
  * Plans a document and issues it at once (`planInvoice`, then `issueDraftInvoice` after the plan is stored): what the
  * API's `invoice-issue` does. A provider failure leaves the draft, answered with its failure, for the hourly retry.
- * Run it outside a transaction; inside one, plan with `planInvoice` and issue after the commit.
+ * Run it outside a transaction; inside one, plan with `planInvoice` and issue after the commit. Refused up front with
+ * `provider-records-only` when the provider can't issue (`recorded`): record the document made elsewhere instead.
  *
  * @example
  * const invoice = await issueInvoice(database, { kind: "invoice-receipt", customerPartyId, lines }, options);
@@ -150,6 +178,7 @@ export async function issueInvoice(
   plan: InvoicePlan,
   options: InvoiceOptions,
 ): Promise<Invoice> {
+  if (!options.provider.capabilities.includes("issue")) throw new InvoiceRefusal("provider-records-only");
   const invoiceId = await planInvoice(database, plan, options);
   return issueDraftInvoice(database, invoiceId, options);
 }

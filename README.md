@@ -93,7 +93,13 @@ which Moloni opens for a developer on request.
 ### Recorded and memory
 
 `createRecordedInvoicingProvider()` can do nothing (its capabilities are empty): with it, documents are made
-elsewhere and entered with `recordInvoice` (and the form). `createMemoryInvoicingProvider({ capabilities?, pdfPending? })`
+elsewhere and entered with `recordInvoice` (and the form). What the application plans (a paid payment's
+invoice-receipt, say) is still planned, as a draft naming `recorded`, so recording the payment never depends on its
+document: the drafts are the To Invoice list (`listInvoices` with `states: ["draft"]`), each turned into the document
+made elsewhere with `recordInvoice({ draftInvoiceId, … })`. Issuing it at once (`issueInvoice`, `invoice-issue`) is
+refused as `provider-records-only`; `issueDraftInvoice` records a `provider-unsupported` failure (`invoice-failed`);
+the hourly retry tries nothing. A company that sets up an issuing provider later has its queued drafts (but receipts)
+issued by it. `createMemoryInvoicingProvider({ capabilities?, pdfPending? })`
 keeps its documents in memory (numbers `FT M/1`, ATCUD `MEMORY-1`), for tests and previews; `failNext(identifier)`
 makes the next call fail.
 
@@ -177,14 +183,20 @@ Every module is imported by its folder: `@sharadox/invoice-web-library/<folder>`
 
 ### Documents
 
-- **`invoice-issue`** `issueInvoice(database, plan, options)` (plan, then issue) and
-  `issueDraftInvoice(database, invoiceId, options)` (issue a planned draft; a failure is recorded and the draft
-  answered).
+- **`invoice-issue`** `issueInvoice(database, plan, options)` (plan, then issue; refused `provider-records-only`
+  when the provider can't issue) and `issueDraftInvoice(database, invoiceId, options)` (issue a planned draft; a
+  failure is recorded and the draft answered; a provider that issues takes over a draft planned under one that
+  couldn't, but a receipt).
 - **`invoice-plan`** `planInvoice(database, plan, options)` → id: checks and stores a draft (`InvoicePlan`: an
   invoice or invoice-receipt with `customerPartyId` and `lines`, a credit note with `creditedInvoiceId`, `lines` and
-  `reason`, a receipt with `paidInvoiceId`, `amount` and `paymentMethod`; `issuedOn` today by default).
-- **`invoice-retry`** `retryDraftInvoices(database, options, { limit? })` → `{ issued, failed }`.
-- **`invoice-record`** `recordInvoice(database, recording, options)`: a document made elsewhere (`InvoiceRecording`).
+  `reason`, a receipt with `paidInvoiceId`, `amount` and `paymentMethod`; `issuedOn` today by default). With a
+  provider that can't issue (`recorded`) the draft names it and waits for the document made elsewhere.
+- **`invoice-retry`** `retryDraftInvoices(database, options, { limit? })` → `{ issued, failed }` (nothing tried when
+  the provider can't issue).
+- **`invoice-record`** `recordInvoice(database, recording, options)`: a document made elsewhere (`InvoiceRecording`:
+  `InvoiceNewRecording` with its kind, client or source, and lines; or `InvoiceDraftRecording`, `{ draftInvoiceId,
+number, atcud, issuedOn, total, tax, fileId }`, which turns a queued draft into it, keeping its kind, client and
+  lines).
 - **`invoice-cancel`** `cancelInvoice(database, { invoiceId, reason }, options)`.
 - **`invoice-send`** `sendInvoice(database, { invoiceId, to, subject?, body? }, options)`.
 - **`invoice-pdf-read`** `readInvoicePdf(database, invoiceId, options)` → `{ fileId }`; **`invoice-pdf-store`**

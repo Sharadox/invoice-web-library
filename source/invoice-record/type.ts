@@ -1,12 +1,23 @@
 import type { Money } from "@sharadox/money-web-library/money/type";
 import type { InvoiceKind, InvoiceLineInput } from "@sharadox/invoice-web-library/invoice/type";
 
+/** What every document made elsewhere carries, as printed: its legal number and ATCUD, its date, total, tax and PDF. */
+export interface InvoiceRecordedFigures {
+  number: string;
+  atcud: string;
+  issuedOn: string;
+  total: Money;
+  tax: Money;
+  /** Its PDF: a file uploaded with file-web-library (`completeUpload`). */
+  fileId: string;
+}
+
 /**
- * A document made elsewhere (Sage 50c), typed in: its type, its client (or, for a credit note or a receipt, the
- * document it credits or pays, whose client it takes), its legal number and ATCUD as printed, its date, its total and
- * tax, its PDF (a file uploaded with file-web-library, `completeUpload`), and optionally its lines.
+ * A new document made elsewhere (Sage 50c), typed in: its type, its client (or, for a credit note or a receipt, the
+ * document it credits or pays, whose client it takes), its figures, and optionally its lines.
  */
-export interface InvoiceRecording {
+export interface InvoiceNewRecording extends InvoiceRecordedFigures {
+  draftInvoiceId?: undefined;
   kind: InvoiceKind;
   customerPartyId?: string;
   creditedInvoiceId?: string;
@@ -15,11 +26,16 @@ export interface InvoiceRecording {
   reason?: string;
   /** For a receipt: how it was paid (`bank-transfer`…). */
   paymentMethod?: string;
-  number: string;
-  atcud: string;
-  issuedOn: string;
-  total: Money;
-  tax: Money;
-  fileId: string;
   lines?: InvoiceLineInput[];
 }
+
+/**
+ * The document made elsewhere for a queued draft (one planned with a provider that can't issue, listed To Invoice):
+ * the draft's id and the figures; its kind, client, lines and what it credits or pays are the draft's.
+ */
+export interface InvoiceDraftRecording extends InvoiceRecordedFigures {
+  draftInvoiceId: string;
+}
+
+/** A document made elsewhere: a new one, or the one made for a queued draft. */
+export type InvoiceRecording = InvoiceNewRecording | InvoiceDraftRecording;

@@ -2,8 +2,10 @@ import { afterAll, beforeAll, expect, test } from "vitest";
 import { insertFile } from "@sharadox/file-web-library/file-record";
 import { createMoney } from "@sharadox/money-web-library/money";
 import { cancelInvoice } from "@sharadox/invoice-web-library/invoice-cancel";
+import { issueDraftInvoice } from "@sharadox/invoice-web-library/invoice-issue";
 import { planInvoice } from "@sharadox/invoice-web-library/invoice-plan";
 import { recordInvoice } from "@sharadox/invoice-web-library/invoice-record";
+import { createRecordedInvoicingProvider } from "@sharadox/invoice-web-library/recorded-provider";
 import { createTestInvoiceDatabase } from "@sharadox/invoice-web-library/test-invoice-database";
 import { createTestInvoiceOptions } from "@sharadox/invoice-web-library/test-invoice-options";
 import type { InvoiceRecording } from "@sharadox/invoice-web-library/invoice-record/type";
@@ -167,4 +169,81 @@ test("values that aren't ones are refused", async () => {
   await expect(
     recordInvoice(memory.database, await recording(), { ...options, files: undefined }),
   ).rejects.toMatchObject({ reason: "files-missing" });
+});
+
+test("a queued draft becomes the document made elsewhere, keeping its kind, client and lines", async () => {
+  const options = createTestInvoiceOptions(memory, { provider: createRecordedInvoicingProvider() });
+  const lines = [{ description: "Armchair", quantity: 1, unitAmount: euros(12300), taxRateBasisPoints: 2300 }];
+  const draftInvoiceId = await planInvoice(
+    memory.database,
+    { kind: "invoice-receipt", customerPartyId: CLIENT, lines },
+    options,
+  );
+  await issueDraftInvoice(memory.database, draftInvoiceId, options);
+  const fileId = await pdf();
+  const figures = {
+    number: " FR 2027/77 ",
+    atcud: "JJ37GTBF-77",
+    issuedOn: "2027-03-30",
+    total: euros(12301),
+    tax: euros(2301),
+    fileId,
+  };
+  const invoice = await recordInvoice(memory.database, { draftInvoiceId, ...figures }, options);
+  expect(invoice).toMatchObject({
+    id: draftInvoiceId,
+    kind: "invoice-receipt",
+    state: "issued",
+    origin: "recorded",
+    providerIdentifier: "recorded",
+    customerPartyId: CLIENT,
+    number: "FR 2027/77",
+    atcud: "JJ37GTBF-77",
+    issuedOn: "2027-03-30",
+    total: euros(12301),
+    tax: euros(2301),
+    fileId,
+  });
+  expect(invoice.lines).toHaveLength(1);
+  expect(invoice.failures).toHaveLength(1);
+  expect(options.events.map(({ type }) => type)).toEqual(["invoice-failed", "invoice-recorded"]);
+  expect(options.events.at(-1)).toEqual({ type: "invoice-recorded", invoice });
+  await expect(
+    recordInvoice(memory.database, { draftInvoiceId, ...figures, number: "FR 2027/78", fileId: await pdf() }, options),
+  ).rejects.toMatchObject({ reason: "invoice-not-draft" });
+  const another = await planInvoice(memory.database, { kind: "invoice", customerPartyId: CLIENT, lines }, options);
+  await expect(
+    recordInvoice(memory.database, { draftInvoiceId: another, ...figures, fileId: await pdf() }, options),
+  ).rejects.toMatchObject({ reason: "number-taken" });
+  await expect(
+    recordInvoice(memory.database, { draftInvoiceId: another, ...figures, number: "FT 2027/79" }, options),
+  ).rejects.toMatchObject({ reason: "file-in-use" });
+  expect(
+    (
+      await recordInvoice(
+        memory.database,
+        { draftInvoiceId: another, ...figures, number: "FT 2027/79", fileId: await pdf() },
+        options,
+      )
+    ).kind,
+  ).toBe("invoice");
+  const canceled = await planInvoice(memory.database, { kind: "invoice", customerPartyId: CLIENT, lines }, options);
+  await cancelInvoice(memory.database, { invoiceId: canceled, reason: "Mistake" }, options);
+  await expect(
+    recordInvoice(
+      memory.database,
+      { draftInvoiceId: canceled, ...figures, number: "FT 2027/80", fileId: await pdf() },
+      options,
+    ),
+  ).rejects.toMatchObject({ reason: "invoice-canceled" });
+  await expect(
+    recordInvoice(
+      memory.database,
+      { draftInvoiceId: "0193f1d2-0000-7000-8000-0000000000ff", ...figures, number: "FT 2027/81", fileId: await pdf() },
+      options,
+    ),
+  ).rejects.toMatchObject({ reason: "invoice-missing" });
+  await expect(
+    recordInvoice(memory.database, { draftInvoiceId: canceled, ...figures, number: " " }, options),
+  ).rejects.toMatchObject({ reason: "number-invalid" });
 });

@@ -42,6 +42,16 @@ const lines = z
   .min(1)
   .max(INVOICE_LINE_MAXIMUM);
 
+/** What every document made elsewhere carries, as printed. */
+const figures = {
+  number: z.string().max(INVOICE_NUMBER_MAXIMUM_LENGTH * 2),
+  atcud: z.string().max(INVOICE_NUMBER_MAXIMUM_LENGTH * 2),
+  issuedOn: day,
+  total: money,
+  tax: money,
+  fileId: id,
+};
+
 const summary = {
   id,
   kind,
@@ -166,22 +176,20 @@ export function createInvoiceOperations(options: InvoiceOptions) {
       name: "invoice-record",
       way: "create",
       description:
-        "Records a document made elsewhere (in Sage 50c, say): its kind, client (or the invoice it credits or pays), number and ATCUD as printed, date, total and tax in cents, its PDF (a file id from an upload) and optionally its lines.",
-      input: z.object({
-        kind,
-        customerPartyId: id.optional(),
-        creditedInvoiceId: id.optional(),
-        paidInvoiceId: id.optional(),
-        reason: reason.optional(),
-        paymentMethod: method.optional(),
-        number: z.string().max(INVOICE_NUMBER_MAXIMUM_LENGTH * 2),
-        atcud: z.string().max(INVOICE_NUMBER_MAXIMUM_LENGTH * 2),
-        issuedOn: day,
-        total: money,
-        tax: money,
-        fileId: id,
-        lines: lines.optional(),
-      }),
+        "Records a document made elsewhere (in Sage 50c, say): its kind, client (or the invoice it credits or pays), number and ATCUD as printed, date, total and tax in cents, its PDF (a file id from an upload) and optionally its lines. With draftInvoiceId instead of kind, client and lines, it is the document made for a queued draft (a payment or document still To Invoice, planned while the company makes its documents elsewhere): the draft becomes it, keeping its kind, client and lines; refused with invoice-not-draft once it is final.",
+      input: z.union([
+        z.object({ draftInvoiceId: id, ...figures }),
+        z.object({
+          kind,
+          customerPartyId: id.optional(),
+          creditedInvoiceId: id.optional(),
+          paidInvoiceId: id.optional(),
+          reason: reason.optional(),
+          paymentMethod: method.optional(),
+          ...figures,
+          lines: lines.optional(),
+        }),
+      ]),
       output: invoice,
       run: (database, input) => recordInvoice(database, input, options),
     }),
