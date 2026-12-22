@@ -1,6 +1,6 @@
 {
   "name": "@sharadox/invoice-web-library",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Invoices for web applications: invoices, receipts and credit notes through a certified invoicing provider, or recorded from elsewhere, behind one provider interface.",
   "private": false,
   "license": "SEE LICENSE IN LICENSE.md",
@@ -72,9 +72,9 @@
   },
   "dependencies": {
     "@sharadox/database-web-library": "0.8.0-development.56",
-    "@sharadox/file-web-library": "0.1.2-development.10",
-    "@sharadox/interface-web-library": "0.5.0-development.43",
-    "@sharadox/money-web-library": "0.1.1-development.7",
+    "@sharadox/file-web-library": "0.1.3-development.13",
+    "@sharadox/interface-web-library": "0.5.2-development.50",
+    "@sharadox/money-web-library": "0.1.2-development.11",
     "@sharadox/time-web-library": "0.5.0-development.65",
     "@sharadox/web-library": "^0.11.1",
     "kysely": "^0.28.21",
