@@ -25,6 +25,12 @@
     white-space: normal;
   }
 }
+/* The drop zone's Choose PDF wraps inside its button when the form is too narrow for it on one line (a dialog on a
+   phone), so the form never holds more than its card's width. */
+.drop button {
+  max-width: 100%;
+  white-space: normal;
+}
 /* The PDF stored, by the name it was chosen with. */
 .chosen {
   display: flex;
