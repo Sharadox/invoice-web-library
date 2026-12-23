@@ -1,7 +1,8 @@
 import type { Kysely } from "kysely";
 import { inTransaction } from "@sharadox/database-web-library/transaction";
 import { readFiles } from "@sharadox/file-web-library/file-record";
-import { INVOICE_NUMBER_MAXIMUM_LENGTH, INVOICE_REASON_MAXIMUM_LENGTH } from "@sharadox/invoice-web-library/invoice";
+import { INVOICE_REASON_MAXIMUM_LENGTH } from "@sharadox/invoice-web-library/invoice";
+import { checkInvoiceFigures } from "@sharadox/invoice-web-library/invoice-figure-check";
 import { refuseConflict } from "@sharadox/invoice-web-library/conflict-refuse";
 import { checkInvoiceLines } from "@sharadox/invoice-web-library/invoice-line-check";
 import { readInvoice } from "@sharadox/invoice-web-library/invoice-read";
@@ -19,12 +20,6 @@ const TYPE_TABLES = {
   "credit-note": "invoice_credit_note",
 } as const;
 
-/** A typed-in identifier (number, ATCUD) trimmed, or undefined when it isn't one. */
-const identifier = (text: string) => {
-  const trimmed = text.trim().replace(/\s+/g, " ");
-  return trimmed.length > 0 && trimmed.length <= INVOICE_NUMBER_MAXIMUM_LENGTH ? trimmed : undefined;
-};
-
 /** The document made elsewhere for a queued draft: its origin becomes `invoice_recorded`, its figures the printed ones. */
 async function recordDraft(
   database: Kysely<InvoiceFileDatabase>,
@@ -40,6 +35,7 @@ async function recordDraft(
     if (draft.state === "canceled") throw new InvoiceRefusal("invoice-canceled");
     if (draft.state !== "draft") throw new InvoiceRefusal("invoice-not-draft");
     await transaction.deleteFrom("invoice_draft").where("invoice_id", "=", invoiceId).execute();
+    await transaction.deleteFrom("invoice_recorded_draft").where("invoice_id", "=", invoiceId).execute();
     await refuseConflict(
       () =>
         transaction
@@ -68,7 +64,8 @@ async function recordDraft(
  * when given, and what it credits or pays, in one transaction. It is final at once (no draft) and is never sent to a
  * provider. With `draftInvoiceId` it is the document made for a queued draft (one planned with a provider that can't
  * issue, listed To Invoice): the draft becomes it, keeping its id, kind, client, lines and what it credits or pays,
- * with the printed figures (number, ATCUD, date, total, tax, PDF); its failed attempts stay as its history.
+ * with the printed figures (number, ATCUD, date, total, tax, PDF); its failed attempts stay as its history. A draft
+ * saved before its PDF (`saveInvoiceDraft`) is recorded the same way, once the PDF is there.
  * `invoice-recorded` follows. Refusals: `invoice-missing`, `invoice-not-draft`, `invoice-draft`, `invoice-canceled`,
  * `invoice-not-creditable`, `invoice-not-payable`, `number-invalid`, `atcud-invalid`, `date-invalid`,
  * `amount-invalid`, `reason-invalid`, `payment-method-invalid`, `lines-invalid`, `file-missing`, `file-not-pdf`,
@@ -87,23 +84,8 @@ export async function recordInvoice(
 ): Promise<Invoice> {
   const { configuration, files, onEvent } = options;
   const { currency } = configuration;
-  const number = identifier(recording.number);
-  if (!number) throw new InvoiceRefusal("number-invalid");
-  const atcud = identifier(recording.atcud);
-  if (!atcud) throw new InvoiceRefusal("atcud-invalid");
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(recording.issuedOn) || Number.isNaN(Date.parse(recording.issuedOn)))
-    throw new InvoiceRefusal("date-invalid");
+  const { number, atcud } = checkInvoiceFigures(recording, currency);
   const { total, tax } = recording;
-  if (
-    total.currency !== currency ||
-    tax.currency !== currency ||
-    !Number.isSafeInteger(total.amount) ||
-    !Number.isSafeInteger(tax.amount) ||
-    total.amount <= 0 ||
-    tax.amount < 0 ||
-    tax.amount > total.amount
-  )
-    throw new InvoiceRefusal("amount-invalid");
   const fresh = recording.draftInvoiceId === undefined ? recording : undefined;
   const lines = fresh?.lines?.length ? checkInvoiceLines(fresh.lines, currency) : [];
   const reason = fresh?.reason?.trim() ?? "";

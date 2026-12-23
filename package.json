@@ -1,6 +1,6 @@
 {
   "name": "@sharadox/invoice-web-library",
-  "version": "0.2.5",
+  "version": "0.2.6",
   "description": "Invoices for web applications: invoices, receipts and credit notes through a certified invoicing provider, or recorded from elsewhere, behind one provider interface.",
   "private": false,
   "license": "SEE LICENSE IN LICENSE.md",

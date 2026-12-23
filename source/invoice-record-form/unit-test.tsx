@@ -77,7 +77,71 @@ test("keeps what was typed and says why when refused, in Portuguese", async () =
     }),
   );
   await act(async () => fireEvent.click(screen.getByRole("button", { name: "Registar Fatura" })));
+  await act(async () => {});
   expect(onRecord).toHaveBeenCalledWith(expect.objectContaining({ total: createMoney(1230, "EUR"), number: "FT 1" }));
   expect(screen.getByText("Outro documento tem esse número.")).toBeTruthy();
   expect((screen.getByRole("textbox", { name: /Número/ }) as HTMLInputElement).value).toBe("FT 1");
+});
+
+test("saves a draft without the PDF, says so and empties the form; Record still waits for the PDF", async () => {
+  const onDraftSave = vi.fn(async () => null);
+  const onRecord = vi.fn(async () => null);
+  form({ onDraftSave, onRecord });
+  expect((screen.getByRole("button", { name: "Record Invoice" }) as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.change(screen.getByRole("textbox", { name: /Number/ }), { target: { value: "FR 2027/14" } });
+  fireEvent.change(screen.getByRole("textbox", { name: "ATCUD" }), { target: { value: "JJ37GTBF-14" } });
+  fireEvent.change(screen.getByRole("textbox", { name: "Total" }), { target: { value: "123.00" } });
+  fireEvent.change(screen.getByRole("textbox", { name: "VAT" }), { target: { value: "23" } });
+  const save = screen.getByRole("button", { name: "Save Draft" }) as HTMLButtonElement;
+  expect(save.disabled).toBe(false);
+  await act(async () => fireEvent.click(save));
+  expect(onDraftSave).toHaveBeenCalledWith({
+    kind: "invoice-receipt",
+    customerPartyId: "p",
+    number: "FR 2027/14",
+    atcud: "JJ37GTBF-14",
+    issuedOn: "2027-03-29",
+    total: createMoney(12300, "EUR"),
+    tax: createMoney(2300, "EUR"),
+  });
+  expect(onRecord).not.toHaveBeenCalled();
+  expect(screen.getByText("Draft saved.")).toBeTruthy();
+  expect((screen.getByRole("textbox", { name: /Number/ }) as HTMLInputElement).value).toBe("");
+});
+
+test("a saved draft's figures fill the form; a refused draft keeps what was typed, in Portuguese", async () => {
+  const onDraftSave = vi.fn(async () => ({ reason: "number-invalid" }));
+  const onRecord = vi.fn(async () => null);
+  form({
+    onDraftSave,
+    onRecord,
+    locale: "pt",
+    draft: {
+      number: "FR 2027/15",
+      atcud: "JJ37GTBF-15",
+      issuedOn: "2027-03-28",
+      total: createMoney(1230, "EUR"),
+      tax: createMoney(230, "EUR"),
+    },
+  });
+  expect((screen.getByRole("textbox", { name: /Número/ }) as HTMLInputElement).value).toBe("FR 2027/15");
+  expect((screen.getByRole("textbox", { name: "ATCUD" }) as HTMLInputElement).value).toBe("JJ37GTBF-15");
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Guardar Rascunho" })));
+  await act(async () => {});
+  expect(onDraftSave).toHaveBeenCalledWith(
+    expect.objectContaining({ number: "FR 2027/15", issuedOn: "2027-03-28", total: createMoney(1230, "EUR") }),
+  );
+  expect((screen.getByRole("textbox", { name: /Número/ }) as HTMLInputElement).value).toBe("FR 2027/15");
+  await act(async () =>
+    fireEvent.change(screen.getByLabelText("Escolher PDF", { selector: "input" }), {
+      target: { files: [new File(["%PDF-"], "FR 15.pdf", { type: "application/pdf" })] },
+    }),
+  );
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Registar Fatura" })));
+  expect(onRecord).toHaveBeenCalledWith(expect.objectContaining({ number: "FR 2027/15", fileId: "f" }));
+});
+
+test("without onDraftSave, no Save Draft", () => {
+  form({});
+  expect(screen.queryByRole("button", { name: "Save Draft" })).toBeNull();
 });

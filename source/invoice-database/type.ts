@@ -68,6 +68,9 @@ export interface InvoiceRecordedTable extends InvoiceMark {
   atcud: string;
 }
 
+/** A draft of a document made elsewhere, saved before its PDF: its number and ATCUD as printed. */
+export type InvoiceRecordedDraftTable = InvoiceRecordedTable;
+
 export interface InvoiceFileTable extends InvoiceMark {
   file_id: string;
 }
@@ -95,6 +98,7 @@ export interface InvoiceDatabase {
   invoice_moloni: InvoiceIssuedTable;
   invoice_memory: InvoiceIssuedTable;
   invoice_recorded: InvoiceRecordedTable;
+  invoice_recorded_draft: InvoiceRecordedDraftTable;
   invoice_file: InvoiceFileTable;
   invoice_issue_failed: InvoiceIssueFailedTable;
   invoice_canceled: InvoiceCanceledTable;

@@ -1,13 +1,17 @@
 import type { Money } from "@sharadox/money-web-library/money/type";
 import type { InvoiceKind, InvoiceLineInput } from "@sharadox/invoice-web-library/invoice/type";
 
-/** What every document made elsewhere carries, as printed: its legal number and ATCUD, its date, total, tax and PDF. */
-export interface InvoiceRecordedFigures {
+/** What a document made elsewhere carries, as printed, but its PDF: its legal number and ATCUD, its date, total and tax. */
+export interface InvoiceDraftFigures {
   number: string;
   atcud: string;
   issuedOn: string;
   total: Money;
   tax: Money;
+}
+
+/** What every document made elsewhere carries, as printed: its legal number and ATCUD, its date, total, tax and PDF. */
+export interface InvoiceRecordedFigures extends InvoiceDraftFigures {
   /** Its PDF: a file uploaded with file-web-library (`completeUpload`). */
   fileId: string;
 }

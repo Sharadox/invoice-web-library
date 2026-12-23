@@ -23,6 +23,7 @@ const base: InvoiceSummary = {
   externalId: "1",
   permalinkToken: "t",
   fileId: null,
+  recordedDraft: null,
   creditedInvoiceId: null,
   paidInvoiceId: null,
   credited: createMoney(2300, "EUR"),

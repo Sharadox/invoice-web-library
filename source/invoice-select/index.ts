@@ -25,7 +25,7 @@ export const INVOICE_STATE_SQL = sql<InvoiceState>`case
 
 /**
  * Every document's summary as one query (its kind, state, origin, number and ATCUD from whichever origin table it
- * has, its PDF, what it credits or pays, what its credit notes took back), for `where`, ordering and paging.
+ * has, the figures typed for a draft of a document made elsewhere, its PDF, what it credits or pays, what its credit notes took back), for `where`, ordering and paging.
  *
  * @example
  * const rows = await selectInvoiceSummaries(database).where("invoice.id", "=", invoiceId).execute();
@@ -38,6 +38,7 @@ export function selectInvoiceSummaries(database: Kysely<InvoiceDatabase>) {
     .leftJoin("invoice_moloni", "invoice_moloni.invoice_id", "invoice.id")
     .leftJoin("invoice_memory", "invoice_memory.invoice_id", "invoice.id")
     .leftJoin("invoice_recorded", "invoice_recorded.invoice_id", "invoice.id")
+    .leftJoin("invoice_recorded_draft", "invoice_recorded_draft.invoice_id", "invoice.id")
     .leftJoin("invoice_file", "invoice_file.invoice_id", "invoice.id")
     .leftJoin("invoice_credit_note_of", "invoice_credit_note_of.invoice_id", "invoice.id")
     .leftJoin("invoice_receipt_of", "invoice_receipt_of.invoice_id", "invoice.id")
@@ -74,6 +75,8 @@ export function selectInvoiceSummaries(database: Kysely<InvoiceDatabase>) {
         "external_id",
       ),
       "invoice_invoice_express.permalink_token",
+      "invoice_recorded_draft.number as recorded_draft_number",
+      "invoice_recorded_draft.atcud as recorded_draft_atcud",
       "invoice_file.file_id",
       "invoice_credit_note_of.credited_invoice_id",
       "invoice_receipt_of.paid_invoice_id",
@@ -109,6 +112,10 @@ export function toInvoiceSummary(row: InvoiceSummaryRow, currency: string): Invo
     externalId: row.external_id,
     permalinkToken: row.permalink_token,
     fileId: row.file_id,
+    recordedDraft:
+      row.recorded_draft_number === null
+        ? null
+        : { number: row.recorded_draft_number, atcud: row.recorded_draft_atcud! },
     creditedInvoiceId: row.credited_invoice_id,
     paidInvoiceId: row.paid_invoice_id,
     credited,

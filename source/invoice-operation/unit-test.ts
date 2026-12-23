@@ -25,6 +25,7 @@ test("every operation is named object-verb, with a way, a description and schema
     "invoice-issue",
     "invoice-credit",
     "invoice-record",
+    "invoice-draft-save",
     "invoice-cancel",
     "invoice-pdf-read",
     "invoice-send",
@@ -130,4 +131,37 @@ test("an agent records the document made elsewhere for a queued draft; issuing a
     origin: "recorded",
     number: "FR 2026/10",
   });
+});
+
+test("an agent saves a draft of a document made elsewhere without its PDF, then records it with the PDF", async () => {
+  const operations = createInvoiceOperations(
+    createTestInvoiceOptions(memory, { provider: createRecordedInvoicingProvider() }),
+  );
+  const save = operations["invoice-draft-save"];
+  const figures = {
+    number: "FR 2026/20",
+    atcud: "AB-20",
+    issuedOn: "2026-12-02",
+    total: { amount: 5000, currency: "EUR" },
+    tax: { amount: 935, currency: "EUR" },
+  };
+  const draft = save.output.parse(
+    await save.run(memory.database, save.input.parse({ kind: "invoice-receipt", customerPartyId: CLIENT, ...figures })),
+  );
+  expect(draft).toMatchObject({
+    state: "draft",
+    fileId: null,
+    recordedDraft: { number: "FR 2026/20", atcud: "AB-20" },
+  });
+  const changed = save.output.parse(
+    await save.run(memory.database, save.input.parse({ draftInvoiceId: draft.id, ...figures, atcud: "AB-21" })),
+  );
+  expect(changed.recordedDraft).toEqual({ number: "FR 2026/20", atcud: "AB-21" });
+  expect(() => save.input.parse({ kind: "receipt", customerPartyId: CLIENT, ...figures })).toThrow();
+  const { fileId } = await insertFile(memory.files, { thing: "invoice", contentType: "application/pdf", byteSize: 1 });
+  const record = operations["invoice-record"];
+  const recorded = record.output.parse(
+    await record.run(memory.database, record.input.parse({ draftInvoiceId: draft.id, ...figures, fileId })),
+  );
+  expect(recorded).toMatchObject({ id: draft.id, state: "issued", fileId, recordedDraft: null });
 });

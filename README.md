@@ -168,6 +168,8 @@ All in the schema given (`platform`), each with `id` (UUIDv7) and the audit colu
 - Its origin, exactly one: `invoice_draft` (`provider_identifier`: still to issue), `invoice_invoice_express`
   (`external_id`, `number`, `atcud`, `permalink_token`), `invoice_moloni` and `invoice_memory` (`external_id`,
   `number`, `atcud`), `invoice_recorded` (`number` unique, `atcud`).
+- `invoice_recorded_draft` (`number`, `atcud`): a presence table, the figures typed for a draft of a document made
+  elsewhere saved before its PDF (`saveInvoiceDraft`); recording it deletes the row.
 - `invoice_line`: `position`, `description`, `quantity` (3 decimals), `unit_amount`, `tax_rate_basis_points`.
 - `invoice_credit_note_of` (`credited_invoice_id`, `reason_text`) and `invoice_receipt_of` (`paid_invoice_id`,
   `payment_method_identifier`): what a credit note credits and a receipt pays (`RESTRICT`: the invoice stays).
@@ -196,7 +198,13 @@ Every module is imported by its folder: `@sharadox/invoice-web-library/<folder>`
 - **`invoice-record`** `recordInvoice(database, recording, options)`: a document made elsewhere (`InvoiceRecording`:
   `InvoiceNewRecording` with its kind, client or source, and lines; or `InvoiceDraftRecording`, `{ draftInvoiceId,
 number, atcud, issuedOn, total, tax, fileId }`, which turns a queued draft into it, keeping its kind, client and
-  lines).
+  lines; a draft saved before its PDF is recorded the same way).
+- **`invoice-draft-save`** `saveInvoiceDraft(database, draft, options)`: a draft of a document made elsewhere, saved
+  before its PDF (`InvoiceDraftSave`: `{ kind: "invoice" | "invoice-receipt", customerPartyId, number, atcud,
+issuedOn, total, tax }`, or `{ draftInvoiceId, …figures }` for new figures of a draft there is). It stays a draft of
+  the `recorded` provider (To Invoice; never issued by a provider set up later), its typed number and ATCUD in the
+  document's `recordedDraft`, until `recordInvoice({ draftInvoiceId, …figures, fileId })`. The figures are checked
+  by **`invoice-figure-check`** `checkInvoiceFigures(figures, currency)`, as `recordInvoice` checks them.
 - **`invoice-cancel`** `cancelInvoice(database, { invoiceId, reason }, options)`.
 - **`invoice-send`** `sendInvoice(database, { invoiceId, to, subject?, body? }, options)`.
 - **`invoice-pdf-read`** `readInvoicePdf(database, invoiceId, options)` → `{ fileId }`; **`invoice-pdf-store`**
@@ -235,7 +243,7 @@ number, atcud, issuedOn, total, tax, fileId }`, which turns a queued draft into 
 ### Operations (agent-first)
 
 **`invoice-operation`** `createInvoiceOperations(options)` → `{ "invoice-list", "invoice-read", "invoice-issue",
-"invoice-credit", "invoice-record", "invoice-cancel", "invoice-pdf-read", "invoice-send", "invoice-saft-export" }`,
+"invoice-credit", "invoice-record", "invoice-draft-save", "invoice-cancel", "invoice-pdf-read", "invoice-send", "invoice-saft-export" }`,
 each `{ name, way, description, input, output, run(database, input) }`. The application serves each at
 `/api/<object>/<verb>`, checks the Action it chooses in the operation's `way`, parses the input, and answers an
 `InvoiceRefusal` as `{ "refused": reason }`.
@@ -243,7 +251,9 @@ each `{ name, way, description, input, output, run(database, input) }`. The appl
 ### Screens
 
 - **`invoice-table`** `InvoiceTable({ locale, invoices, readInvoicePage, invoiceHref, customerName?, caption?, addAction? })`.
-- **`invoice-record-form`** `InvoiceRecordForm({ locale, customerPartyId, currency, today, onRecord, createUpload, completeUpload, send?, title? })`.
+- **`invoice-record-form`** `InvoiceRecordForm({ locale, customerPartyId, currency, today, onRecord, onDraftSave?, draft?, createUpload, completeUpload, send?, title? })`:
+  Record waits for the PDF; Save Draft (with `onDraftSave`) saves the figures without it; `draft` fills the form with
+  a saved draft's figures.
 - **`invoice-words`** `INVOICE_WORDS`, `say(text, locale)`, `explainInvoiceRefusal(refusal, locale)`.
 
 ## Adding a provider

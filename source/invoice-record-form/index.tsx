@@ -1,5 +1,5 @@
 "use client";
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { Button } from "@sharadox/interface-web-library/button";
 import { Card } from "@sharadox/interface-web-library/card";
 import { DateField } from "@sharadox/interface-web-library/date-field";
@@ -23,7 +23,8 @@ const KINDS = ["invoice-receipt", "invoice"] as const;
  * The "record an invoice" form, for documents made in another invoicing program (Sage 50c): Type, Number and ATCUD as
  * printed, Date, Total and VAT, and the PDF (dropped or chosen, uploaded with file-web-library), then Record, with a
  * spinner while it saves and a notification of the result. Refused documents keep what was typed; a recorded one
- * empties the form. Record waits for the PDF.
+ * empties the form. Record waits for the PDF; Save Draft (with `onDraftSave`) saves the figures without it, and a
+ * saved draft's figures (`draft`) fill the form.
  *
  * @example
  * <InvoiceRecordForm locale="pt" customerPartyId={party.id} currency="EUR" today="2027-03-29"
@@ -34,13 +35,17 @@ export function InvoiceRecordForm({
   customerPartyId,
   currency,
   onRecord,
+  onDraftSave,
+  draft,
   today,
   createUpload,
   completeUpload,
   send,
   title,
 }: InvoiceRecordFormProperties) {
-  const [pending, setPending] = useState(false);
+  const [pending, setPending] = useState<"record" | "draft" | null>(null);
+  // Which button sent the form: both are its submit buttons, so the browser checks the fields for either.
+  const intent = useRef<"record" | "draft">("record");
   const [fileId, setFileId] = useState<string | null>(null);
   const [round, setRound] = useState(0);
   const words = useMemo(
@@ -65,21 +70,25 @@ export function InvoiceRecordForm({
         onSubmit={async (event) => {
           event.preventDefault();
           const data = new FormData(event.currentTarget);
-          setPending(true);
-          const recorded = await run(() =>
-            onRecord({
-              kind: data.get("kind") as (typeof KINDS)[number],
-              customerPartyId,
-              number: String(data.get("number")),
-              atcud: String(data.get("atcud")),
-              issuedOn: String(data.get("issuedOn")),
-              total: amount(data, "total"),
-              tax: amount(data, "tax"),
-              fileId: fileId!,
-            }),
+          const sent = intent.current;
+          const figures = {
+            kind: data.get("kind") as (typeof KINDS)[number],
+            customerPartyId,
+            number: String(data.get("number")),
+            atcud: String(data.get("atcud")),
+            issuedOn: String(data.get("issuedOn")),
+            total: amount(data, "total"),
+            tax: amount(data, "tax"),
+          };
+          setPending(sent);
+          const drafting = sent === "draft";
+          const kept = await run(
+            drafting ? () => onDraftSave!(figures) : () => onRecord({ ...figures, fileId: fileId! }),
+            say(drafting ? INVOICE_WORDS.invoice.draftSaved : INVOICE_WORDS.invoice.recorded, locale),
           );
-          setPending(false);
-          if (recorded) {
+          setPending(null);
+          // A refused one keeps what was typed; a saved or recorded one empties the form.
+          if (kept) {
             setFileId(null);
             setRound((value) => value + 1);
           }
@@ -98,6 +107,7 @@ export function InvoiceRecordForm({
             required
             maxLength={60}
             autoComplete="off"
+            defaultValue={draft?.number}
             hint={say(INVOICE_WORDS.field.numberHint, locale)}
           />
           <TextField
@@ -106,12 +116,13 @@ export function InvoiceRecordForm({
             required
             maxLength={60}
             autoComplete="off"
+            defaultValue={draft?.atcud}
           />
           <DateField
             label={say(INVOICE_WORDS.field.issuedOn, locale)}
             name="issuedOn"
             locale={formatLocale}
-            defaultValue={today}
+            defaultValue={draft?.issuedOn ?? today}
             max={today}
             today={today}
             required
@@ -124,6 +135,7 @@ export function InvoiceRecordForm({
           <MoneyField
             label={say(INVOICE_WORDS.field.total, locale)}
             name="total"
+            defaultValue={draft?.total}
             currency={currency}
             locale={formatLocale}
             required
@@ -132,6 +144,7 @@ export function InvoiceRecordForm({
           <MoneyField
             label={say(INVOICE_WORDS.field.tax, locale)}
             name="tax"
+            defaultValue={draft?.tax}
             currency={currency}
             locale={formatLocale}
             required
@@ -143,16 +156,29 @@ export function InvoiceRecordForm({
           createUpload={createUpload}
           completeUpload={completeUpload}
           send={send}
-          disabled={pending}
+          disabled={pending !== null}
           onUploaded={(file) => setFileId(file.fileId)}
           words={pdfDropWords(locale)}
         />
         <div className={styles.actions}>
+          {onDraftSave && (
+            <Button
+              type="submit"
+              look="secondary"
+              disabled={pending === "record"}
+              pending={pending === "draft"}
+              pendingLabel={say(INVOICE_WORDS.common.saving, locale)}
+              onClick={() => (intent.current = "draft")}
+            >
+              {say(INVOICE_WORDS.invoice.draftSave, locale)}
+            </Button>
+          )}
           <Button
             type="submit"
             look="primary"
-            disabled={!fileId}
-            pending={pending}
+            disabled={!fileId || pending === "draft"}
+            pending={pending === "record"}
+            onClick={() => (intent.current = "record")}
             pendingLabel={say(INVOICE_WORDS.common.saving, locale)}
           >
             {say(INVOICE_WORDS.invoice.record, locale)}
