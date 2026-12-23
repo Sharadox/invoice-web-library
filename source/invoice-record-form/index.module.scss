@@ -7,14 +7,37 @@
 }
 .fields {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  // Side by side from 220 px each, one column in anything narrower (a dialog on a phone), never wider than the form.
+  grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr));
   align-items: start;
   gap: 16px;
   width: 100%;
 }
 .actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
   gap: 12px;
+  // Too narrow for both side by side (a dialog), each takes its own line, and a long name wraps inside its button.
+  > * {
+    max-width: 100%;
+    white-space: normal;
+  }
+}
+/* The PDF stored, by the name it was chosen with. */
+.chosen {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.soft {
+  color: var(--interface-text-soft, #5e5e5e);
+}
+.name {
+  font-weight: 600;
 }

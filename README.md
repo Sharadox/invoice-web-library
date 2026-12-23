@@ -252,7 +252,8 @@ each `{ name, way, description, input, output, run(database, input) }`. The appl
 
 - **`invoice-table`** `InvoiceTable({ locale, invoices, readInvoicePage, invoiceHref, customerName?, caption?, addAction? })`.
 - **`invoice-record-form`** `InvoiceRecordForm({ locale, customerPartyId, currency, today, onRecord, onDraftSave?, draft?, createUpload, completeUpload, send?, kind?, title? })`:
-  Record waits for the PDF; Save Draft (with `onDraftSave`) saves the figures without it and keeps them shown;
+  Record waits for the PDF, whose name shows once stored ("Chosen PDF: FR 14.pdf"); the fields and buttons wrap to
+  the form's width (one column in a phone's dialog); Save Draft (with `onDraftSave`) saves the figures without it and keeps them shown;
   `draft` fills the form with a saved draft's figures; `kind` (a draft's own kind) hides Type and names the button
   ("Record Credit Note", "Registar Nota de Crédito").
 - **`invoice-words`** `INVOICE_WORDS`, `say(text, locale)`, `explainInvoiceRefusal(refusal, locale)`.

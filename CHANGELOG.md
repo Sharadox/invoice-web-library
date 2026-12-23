@@ -2,6 +2,10 @@
 
 What changed in each version of `@sharadox/invoice-web-library`, newest first.
 
+## 0.2.9
+
+The record form fits its box: its fields and buttons wrap (one column, each button on its own line in a phone's dialog) instead of reaching past a dialog's width, and the uploaded PDF's name shows under the drop zone. Uses interface-web-library 0.5.7-development.66, file-web-library 0.1.9-development.32, money-web-library 0.1.6-development.24.
+
 ## 0.2.8
 
 Uses the newest development builds (web-library 0.12.1-development.75, interface-web-library 0.5.5-development.59 and the libraries below them), so the Luis Pires Decor sites install one copy of each.

@@ -21,7 +21,8 @@ const KINDS = ["invoice-receipt", "invoice"] as const;
 
 /**
  * The "record an invoice" form, for documents made in another invoicing program (Sage 50c): Type, Number and ATCUD as
- * printed, Date, Total and VAT, and the PDF (dropped or chosen, uploaded with file-web-library), then Record, with a
+ * printed, Date, Total and VAT, and the PDF (dropped or chosen, uploaded with file-web-library, its name shown once
+ * stored), then Record, with a
  * spinner while it saves and a notification of the result. Refused documents keep what was typed; a recorded one
  * empties the form. Record waits for the PDF; Save Draft (with `onDraftSave`) saves the figures without it and keeps
  * them shown, and a saved draft's figures (`draft`) fill the form. With `kind` (a draft's own) there is no Type to
@@ -48,7 +49,9 @@ export function InvoiceRecordForm({
   const [pending, setPending] = useState<"record" | "draft" | null>(null);
   // Which button sent the form: both are its submit buttons, so the browser checks the fields for either.
   const intent = useRef<"record" | "draft">("record");
-  const [fileId, setFileId] = useState<string | null>(null);
+  // The PDF stored for this document: its id, sent with Record, and the name it was chosen with, shown.
+  const [file, setFile] = useState<{ id: string; name: string } | null>(null);
+  const fileId = file?.id ?? null;
   const [round, setRound] = useState(0);
   const words = useMemo(
     () => ({
@@ -91,7 +94,7 @@ export function InvoiceRecordForm({
           setPending(null);
           // A refused one and a saved draft keep what was typed; a recorded one empties the form.
           if (kept && !drafting) {
-            setFileId(null);
+            setFile(null);
             setRound((value) => value + 1);
           }
         }}
@@ -161,9 +164,17 @@ export function InvoiceRecordForm({
           completeUpload={completeUpload}
           send={send}
           disabled={pending !== null}
-          onUploaded={(file) => setFileId(file.fileId)}
+          onUploaded={(stored) =>
+            setFile({ id: stored.fileId, name: stored.originalName ?? say(INVOICE_WORDS.invoice.pdf, locale) })
+          }
           words={pdfDropWords(locale)}
         />
+        {file && (
+          <p className={styles.chosen}>
+            <span className={styles.soft}>{say(INVOICE_WORDS.invoice.pdfChosen, locale)}</span>
+            <span className={styles.name}>{file.name}</span>
+          </p>
+        )}
         <div className={styles.actions}>
           {onDraftSave && (
             <Button
