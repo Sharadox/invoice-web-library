@@ -23,8 +23,9 @@ const KINDS = ["invoice-receipt", "invoice"] as const;
  * The "record an invoice" form, for documents made in another invoicing program (Sage 50c): Type, Number and ATCUD as
  * printed, Date, Total and VAT, and the PDF (dropped or chosen, uploaded with file-web-library), then Record, with a
  * spinner while it saves and a notification of the result. Refused documents keep what was typed; a recorded one
- * empties the form. Record waits for the PDF; Save Draft (with `onDraftSave`) saves the figures without it, and a
- * saved draft's figures (`draft`) fill the form.
+ * empties the form. Record waits for the PDF; Save Draft (with `onDraftSave`) saves the figures without it and keeps
+ * them shown, and a saved draft's figures (`draft`) fill the form. With `kind` (a draft's own) there is no Type to
+ * choose and Record names it ("Record Credit Note").
  *
  * @example
  * <InvoiceRecordForm locale="pt" customerPartyId={party.id} currency="EUR" today="2027-03-29"
@@ -42,6 +43,7 @@ export function InvoiceRecordForm({
   completeUpload,
   send,
   title,
+  kind,
 }: InvoiceRecordFormProperties) {
   const [pending, setPending] = useState<"record" | "draft" | null>(null);
   // Which button sent the form: both are its submit buttons, so the browser checks the fields for either.
@@ -59,11 +61,11 @@ export function InvoiceRecordForm({
   const run = useScreenAction(words);
   const formatLocale = FORMAT_LOCALES[locale];
   const amount = (data: FormData, name: string) => createMoney(Number(data.get(name)), currency);
+  const recordWords = kind
+    ? `${say(INVOICE_WORDS.invoice.recordKind, locale)} ${say(INVOICE_WORDS.kind[kind], locale)}`
+    : say(INVOICE_WORDS.invoice.record, locale);
   return (
-    <Card
-      title={title ?? say(INVOICE_WORDS.invoice.record, locale)}
-      description={say(INVOICE_WORDS.invoice.recordText, locale)}
-    >
+    <Card title={title ?? recordWords} description={say(INVOICE_WORDS.invoice.recordText, locale)}>
       <form
         key={round}
         className={styles.form}
@@ -72,7 +74,7 @@ export function InvoiceRecordForm({
           const data = new FormData(event.currentTarget);
           const sent = intent.current;
           const figures = {
-            kind: data.get("kind") as (typeof KINDS)[number],
+            kind: kind ?? (data.get("kind") as (typeof KINDS)[number]),
             customerPartyId,
             number: String(data.get("number")),
             atcud: String(data.get("atcud")),
@@ -87,20 +89,22 @@ export function InvoiceRecordForm({
             say(drafting ? INVOICE_WORDS.invoice.draftSaved : INVOICE_WORDS.invoice.recorded, locale),
           );
           setPending(null);
-          // A refused one keeps what was typed; a saved or recorded one empties the form.
-          if (kept) {
+          // A refused one and a saved draft keep what was typed; a recorded one empties the form.
+          if (kept && !drafting) {
             setFileId(null);
             setRound((value) => value + 1);
           }
         }}
       >
         <div className={styles.fields}>
-          <Select
-            label={say(INVOICE_WORDS.field.kind, locale)}
-            name="kind"
-            defaultValue={KINDS[0]}
-            options={KINDS.map((kind) => ({ value: kind, label: say(INVOICE_WORDS.kind[kind], locale) }))}
-          />
+          {!kind && (
+            <Select
+              label={say(INVOICE_WORDS.field.kind, locale)}
+              name="kind"
+              defaultValue={KINDS[0]}
+              options={KINDS.map((choice) => ({ value: choice, label: say(INVOICE_WORDS.kind[choice], locale) }))}
+            />
+          )}
           <TextField
             label={say(INVOICE_WORDS.field.number, locale)}
             name="number"
@@ -181,7 +185,7 @@ export function InvoiceRecordForm({
             onClick={() => (intent.current = "record")}
             pendingLabel={say(INVOICE_WORDS.common.saving, locale)}
           >
-            {say(INVOICE_WORDS.invoice.record, locale)}
+            {recordWords}
           </Button>
         </div>
       </form>

@@ -2,6 +2,10 @@
 
 What changed in each version of `@sharadox/invoice-web-library`, newest first.
 
+## 0.2.7
+
+InvoiceRecordForm: Save Draft keeps the figures shown after "Draft saved."; a `kind` property (a draft's own kind) hides Type and names the button ("Record Credit Note", "Registar Nota de Crédito").
+
 ## 0.2.6
 
 A document made elsewhere can be saved as a draft before its PDF is there: saveInvoiceDraft and the invoice-draft-save operation (its typed number and ATCUD in a new presence table, invoice_recorded_draft, shown as the document's recordedDraft), never issued by a provider set up later; recordInvoice with draftInvoiceId and the PDF records it. InvoiceRecordForm has Save Draft (onDraftSave) and takes a saved draft's figures (draft); Record still waits for the PDF.

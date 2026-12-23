@@ -251,9 +251,10 @@ each `{ name, way, description, input, output, run(database, input) }`. The appl
 ### Screens
 
 - **`invoice-table`** `InvoiceTable({ locale, invoices, readInvoicePage, invoiceHref, customerName?, caption?, addAction? })`.
-- **`invoice-record-form`** `InvoiceRecordForm({ locale, customerPartyId, currency, today, onRecord, onDraftSave?, draft?, createUpload, completeUpload, send?, title? })`:
-  Record waits for the PDF; Save Draft (with `onDraftSave`) saves the figures without it; `draft` fills the form with
-  a saved draft's figures.
+- **`invoice-record-form`** `InvoiceRecordForm({ locale, customerPartyId, currency, today, onRecord, onDraftSave?, draft?, createUpload, completeUpload, send?, kind?, title? })`:
+  Record waits for the PDF; Save Draft (with `onDraftSave`) saves the figures without it and keeps them shown;
+  `draft` fills the form with a saved draft's figures; `kind` (a draft's own kind) hides Type and names the button
+  ("Record Credit Note", "Registar Nota de Crédito").
 - **`invoice-words`** `INVOICE_WORDS`, `say(text, locale)`, `explainInvoiceRefusal(refusal, locale)`.
 
 ## Adding a provider

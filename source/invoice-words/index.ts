@@ -117,6 +117,8 @@ export const INVOICE_WORDS = {
       pt: "Faturas, recibos e notas de crédito aparecem aqui depois de emitidos ou registados.",
     },
     record: { en: "Record Invoice", pt: "Registar Fatura" },
+    /** Before a document's kind: "Record Credit Note". */
+    recordKind: { en: "Record", pt: "Registar" },
     recordText: {
       en: "A document made in another invoicing program: its details as printed, and its PDF.",
       pt: "Um documento feito noutro programa de faturação: os dados como estão impressos e o PDF.",
