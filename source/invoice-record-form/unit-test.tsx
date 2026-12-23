@@ -166,3 +166,26 @@ test("without onDraftSave, no Save Draft", () => {
   form({});
   expect(screen.queryByRole("button", { name: "Save Draft" })).toBeNull();
 });
+
+test("the uploaded PDF's name shows under the drop zone, and goes once the document is recorded", async () => {
+  form({
+    completeUpload: async () => ({ completed: true, file: { fileId: "f", originalName: "FR 14.pdf" } as StoredFile }),
+  });
+  expect(screen.queryByText("FR 14.pdf")).toBeNull();
+  await fill("FR 2027/14");
+  expect(screen.getByText("FR 14.pdf")).toBeTruthy();
+  expect(screen.getByText("Chosen PDF:")).toBeTruthy();
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Record Invoice" })));
+  expect(screen.queryByText("FR 14.pdf")).toBeNull();
+});
+
+test("a stored PDF without its name still says one is chosen, in Portuguese", async () => {
+  form({ locale: "pt" });
+  await act(async () =>
+    fireEvent.change(screen.getByLabelText("Escolher PDF", { selector: "input" }), {
+      target: { files: [new File(["%PDF-"], "FT 1.pdf", { type: "application/pdf" })] },
+    }),
+  );
+  expect(screen.getByText("PDF escolhido:")).toBeTruthy();
+  expect(screen.getByText("PDF")).toBeTruthy();
+});

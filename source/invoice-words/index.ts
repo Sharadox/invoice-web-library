@@ -131,6 +131,7 @@ export const INVOICE_WORDS = {
     pdfHint: { en: "Drop it here, or choose it. PDF only.", pt: "Largue-o aqui, ou escolha-o. Só PDF." },
     pdfChoose: { en: "Choose PDF", pt: "Escolher PDF" },
     pdfDone: { en: "PDF uploaded.", pt: "PDF carregado." },
+    pdfChosen: { en: "Chosen PDF:", pt: "PDF escolhido:" },
   },
   field: {
     number: { en: "Number", pt: "Número" },
