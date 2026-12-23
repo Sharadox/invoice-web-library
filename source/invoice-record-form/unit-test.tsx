@@ -83,7 +83,7 @@ test("keeps what was typed and says why when refused, in Portuguese", async () =
   expect((screen.getByRole("textbox", { name: /Número/ }) as HTMLInputElement).value).toBe("FT 1");
 });
 
-test("saves a draft without the PDF, says so and empties the form; Record still waits for the PDF", async () => {
+test("saves a draft without the PDF, says so and keeps what was typed; Record still waits for the PDF", async () => {
   const onDraftSave = vi.fn(async () => null);
   const onRecord = vi.fn(async () => null);
   form({ onDraftSave, onRecord });
@@ -106,7 +106,28 @@ test("saves a draft without the PDF, says so and empties the form; Record still 
   });
   expect(onRecord).not.toHaveBeenCalled();
   expect(screen.getByText("Draft saved.")).toBeTruthy();
-  expect((screen.getByRole("textbox", { name: /Number/ }) as HTMLInputElement).value).toBe("");
+  expect((screen.getByRole("textbox", { name: /Number/ }) as HTMLInputElement).value).toBe("FR 2027/14");
+  expect((screen.getByRole("textbox", { name: "ATCUD" }) as HTMLInputElement).value).toBe("JJ37GTBF-14");
+  expect((screen.getByRole("textbox", { name: "Total" }) as HTMLInputElement).value).toBe("123.00");
+});
+
+test("a draft of a fixed kind: no Type to choose, and its button names the kind, in both languages", async () => {
+  const onDraftSave = vi.fn(async () => null);
+  form({ onDraftSave, kind: "credit-note" });
+  expect(screen.queryByRole("combobox", { name: "Type" })).toBeNull();
+  expect(screen.queryByText("Type")).toBeNull();
+  expect(screen.getByRole("button", { name: "Record Credit Note" })).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "Record Credit Note" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Record Invoice" })).toBeNull();
+  fireEvent.change(screen.getByRole("textbox", { name: /Number/ }), { target: { value: "NC 2027/1" } });
+  fireEvent.change(screen.getByRole("textbox", { name: "ATCUD" }), { target: { value: "JJ37GTBF-1" } });
+  fireEvent.change(screen.getByRole("textbox", { name: "Total" }), { target: { value: "20.00" } });
+  fireEvent.change(screen.getByRole("textbox", { name: "VAT" }), { target: { value: "0" } });
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save Draft" })));
+  expect(onDraftSave).toHaveBeenCalledWith(expect.objectContaining({ kind: "credit-note", number: "NC 2027/1" }));
+  cleanup();
+  form({ kind: "credit-note", locale: "pt" });
+  expect(screen.getByRole("button", { name: "Registar Nota de Crédito" })).toBeTruthy();
 });
 
 test("a saved draft's figures fill the form; a refused draft keeps what was typed, in Portuguese", async () => {
