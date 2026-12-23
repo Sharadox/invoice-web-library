@@ -122,6 +122,8 @@ export const INVOICE_WORDS = {
       pt: "Um documento feito noutro programa de faturação: os dados como estão impressos e o PDF.",
     },
     recorded: { en: "Recorded.", pt: "Registado." },
+    draftSave: { en: "Save Draft", pt: "Guardar Rascunho" },
+    draftSaved: { en: "Draft saved.", pt: "Rascunho guardado." },
     pdf: { en: "PDF", pt: "PDF" },
     pdfTitle: { en: "The Document's PDF", pt: "O PDF do Documento" },
     pdfHint: { en: "Drop it here, or choose it. PDF only.", pt: "Largue-o aqui, ou escolha-o. Só PDF." },

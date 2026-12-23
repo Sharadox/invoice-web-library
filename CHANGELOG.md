@@ -2,6 +2,10 @@
 
 What changed in each version of `@sharadox/invoice-web-library`, newest first.
 
+## 0.2.6
+
+A document made elsewhere can be saved as a draft before its PDF is there: saveInvoiceDraft and the invoice-draft-save operation (its typed number and ATCUD in a new presence table, invoice_recorded_draft, shown as the document's recordedDraft), never issued by a provider set up later; recordInvoice with draftInvoiceId and the PDF records it. InvoiceRecordForm has Save Draft (onDraftSave) and takes a saved draft's figures (draft); Record still waits for the PDF.
+
 ## 0.2.5
 
 Uses interface-web-library 0.5.4-development.56 (and money-web-library 0.1.4-development.17, file-web-library 0.1.7-development.25 where it uses them), so the platform installs one copy of each.

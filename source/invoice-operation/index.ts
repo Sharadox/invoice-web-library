@@ -4,6 +4,7 @@ import { issueInvoice } from "@sharadox/invoice-web-library/invoice-issue";
 import { listInvoices } from "@sharadox/invoice-web-library/invoice-list";
 import { readInvoicePdf } from "@sharadox/invoice-web-library/invoice-pdf-read";
 import { readInvoice } from "@sharadox/invoice-web-library/invoice-read";
+import { saveInvoiceDraft } from "@sharadox/invoice-web-library/invoice-draft-save";
 import { recordInvoice } from "@sharadox/invoice-web-library/invoice-record";
 import { InvoiceRefusal } from "@sharadox/invoice-web-library/invoice-refusal";
 import { sendInvoice } from "@sharadox/invoice-web-library/invoice-send";
@@ -42,15 +43,17 @@ const lines = z
   .min(1)
   .max(INVOICE_LINE_MAXIMUM);
 
-/** What every document made elsewhere carries, as printed. */
-const figures = {
+/** What a document made elsewhere carries, as printed, but its PDF. */
+const draftFigures = {
   number: z.string().max(INVOICE_NUMBER_MAXIMUM_LENGTH * 2),
   atcud: z.string().max(INVOICE_NUMBER_MAXIMUM_LENGTH * 2),
   issuedOn: day,
   total: money,
   tax: money,
-  fileId: id,
 };
+
+/** What every document made elsewhere carries, as printed. */
+const figures = { ...draftFigures, fileId: id };
 
 const summary = {
   id,
@@ -67,6 +70,7 @@ const summary = {
   externalId: z.string().nullable(),
   permalinkToken: z.string().nullable(),
   fileId: id.nullable(),
+  recordedDraft: z.object({ number: z.string(), atcud: z.string() }).nullable(),
   creditedInvoiceId: id.nullable(),
   paidInvoiceId: id.nullable(),
   credited: money,
@@ -96,7 +100,7 @@ const operation = <Input extends z.ZodType, Output extends z.ZodType>(declared: 
  * The invoice operations, each declared once for an application's operation registry (its API routes, server
  * actions, OpenAPI and `llms.txt`): `invoice-list`, `invoice-read`, `invoice-issue` (an invoice, invoice-receipt or
  * receipt through the provider), `invoice-credit` (a credit note), `invoice-record` (a document made elsewhere),
- * `invoice-cancel`, `invoice-pdf-read`, `invoice-send` and `invoice-saft-export`. Each names the way of the Action it
+ * `invoice-draft-save` (its draft, before its PDF), `invoice-cancel`, `invoice-pdf-read`, `invoice-send` and `invoice-saft-export`. Each names the way of the Action it
  * needs; the application decides which Action (`invoice`; a client reading their own: `own-work`, scoped to their
  * Party), checks it, parses the input with `input`, and answers an `InvoiceRefusal` as `{ "refused": reason }`.
  *
@@ -192,6 +196,18 @@ export function createInvoiceOperations(options: InvoiceOptions) {
       ]),
       output: invoice,
       run: (database, input) => recordInvoice(database, input, options),
+    }),
+    "invoice-draft-save": operation({
+      name: "invoice-draft-save",
+      way: "write",
+      description:
+        "Saves a draft of a document made elsewhere before its PDF is there: an invoice or invoice-receipt to a client with its number and ATCUD as printed, date, total and tax in cents. It stays a draft (listed To Invoice, recordedDraft holding the number and ATCUD) until invoice-record with draftInvoiceId and the PDF's fileId makes it final. With draftInvoiceId instead of kind and client, it writes new figures for a draft (one saved before, or one queued To Invoice); refused with invoice-not-draft once it is final.",
+      input: z.union([
+        z.object({ draftInvoiceId: id, ...draftFigures }),
+        z.object({ kind: z.enum(["invoice", "invoice-receipt"]), customerPartyId: id, ...draftFigures }),
+      ]),
+      output: invoice,
+      run: (database, input) => saveInvoiceDraft(database, input, options),
     }),
     "invoice-cancel": operation({
       name: "invoice-cancel",

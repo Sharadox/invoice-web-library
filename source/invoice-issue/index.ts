@@ -27,12 +27,14 @@ const ISSUING_PROVIDERS: readonly string[] = Object.keys(INVOICE_ISSUED_TABLES);
 
 /**
  * Whether a provider that issues may take over a draft planned under one that couldn't (a company that set up an
- * issuing provider since): any but a receipt, which pays a document made elsewhere that this provider never issued.
+ * issuing provider since): any but a receipt, which pays a document made elsewhere that this provider never issued,
+ * and but a draft saved from a document made elsewhere (`saveInvoiceDraft`), which exists already.
  */
 const isAdoptable = (invoice: Invoice, provider: InvoicingProvider) =>
   provider.capabilities.includes("issue") &&
   !ISSUING_PROVIDERS.includes(invoice.providerIdentifier) &&
-  invoice.kind !== "receipt";
+  invoice.kind !== "receipt" &&
+  invoice.recordedDraft === null;
 
 /** What the provider is asked to issue for a draft. */
 async function askProvider(database: Kysely<InvoiceDatabase>, invoice: Invoice, options: InvoiceOptions) {

@@ -33,6 +33,7 @@ export const INVOICE_TABLES = [
   "invoice_moloni",
   "invoice_memory",
   "invoice_recorded",
+  "invoice_recorded_draft",
   "invoice_file",
   "invoice_issue_failed",
   "invoice_canceled",
@@ -78,7 +79,9 @@ const issuedTable = (table: string, columns = "") =>
  * `invoice_invoice`, `invoice_invoice_receipt`, `invoice_receipt`, `invoice_credit_note`), what a credit note credits
  * (with why) and what a receipt pays (with how it was paid; `RESTRICT`), its lines, its origin (exactly one of `invoice_draft` with the provider
  * that issues it, each provider's table, `invoice_recorded`: a draft becomes issued by swapping its row in one
- * transaction), its PDF, its failed attempts, and the facts `invoice_canceled` and `invoice_sent`. The first
+ * transaction), its PDF, its failed attempts, and the facts `invoice_canceled` and `invoice_sent`; then
+ * `invoice_recorded_draft` (the number and ATCUD typed for a draft of a document made elsewhere, saved before its PDF).
+ * The first
  * migration also writes the schema's audit and type-count functions (`create or replace`).
  *
  * @example
@@ -140,6 +143,12 @@ export function createInvoiceMigrations({
       create index invoice_issue_failed_invoice_id on invoice_issue_failed (invoice_id, created_at);
       ${invoiceTable("invoice_canceled", typed("reason_text", 2000))}
       ${createTypeTable("invoice_sent", "invoice")}`,
+    },
+    {
+      // A draft of a document made elsewhere, saved before its PDF: the number and ATCUD as printed (a presence table:
+      // the row exists only while such a draft does; recording it deletes the row).
+      name: "0002-invoice-recorded-draft",
+      sql: invoiceTable("invoice_recorded_draft", `${typed("number", 60)}, ${typed("atcud", 60)}`),
     },
   ];
 }

@@ -68,6 +68,11 @@ export interface Invoice {
   permalinkToken: string | null;
   /** The PDF's file (file-web-library), once stored. */
   fileId: string | null;
+  /**
+   * For a draft of a document made elsewhere saved before its PDF (`saveInvoiceDraft`): its number and ATCUD as
+   * printed, until it is recorded.
+   */
+  recordedDraft: { number: string; atcud: string } | null;
   lines: InvoiceLine[];
   /** For a credit note: the invoice it credits. */
   creditedInvoiceId: string | null;

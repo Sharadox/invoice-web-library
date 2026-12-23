@@ -6,7 +6,10 @@ import { migrateInvoice } from "@sharadox/invoice-web-library/invoice-migrate";
 test("migrates into the schema it is given, once, and leaves the search path as it was", async () => {
   const { database, close } = await createMemoryDatabase();
   await sql`create schema people; create table people.actor (id uuid primary key default uuidv7())`.execute(database);
-  expect(await migrateInvoice(database, { schema: "shop", actorTable: "people.actor" })).toEqual(["0001-invoice"]);
+  expect(await migrateInvoice(database, { schema: "shop", actorTable: "people.actor" })).toEqual([
+    "0001-invoice",
+    "0002-invoice-recorded-draft",
+  ]);
   expect(await migrateInvoice(database, { schema: "shop", actorTable: "people.actor" })).toEqual([]);
   const { rows } = await sql<{ path: string }>`select current_setting('search_path') as path`.execute(database);
   expect(rows[0]!.path).not.toContain("shop");

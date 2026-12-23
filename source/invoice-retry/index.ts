@@ -7,7 +7,7 @@ import type { InvoiceOptions } from "@sharadox/invoice-web-library/invoice-optio
 /**
  * The hourly job: issues again every draft this provider is to issue (not canceled), oldest first, up to `limit`
  * (50 by default), one at a time, with the drafts planned under a provider that couldn't issue (but receipts: see
- * `issueDraftInvoice`), which it takes over. Answers how many were issued and how many failed again (recorded on
+ * `issueDraftInvoice`), which it takes over; never a draft saved from a document made elsewhere (`saveInvoiceDraft`). Answers how many were issued and how many failed again (recorded on
  * each). A provider that can't issue (`recorded`) tries nothing: its drafts wait for the documents made elsewhere.
  *
  * @example
@@ -39,6 +39,16 @@ export async function retryDraftInvoices(
           ),
         ]),
       ]),
+    )
+    .where((expression) =>
+      expression.not(
+        expression.exists(
+          expression
+            .selectFrom("invoice_recorded_draft")
+            .select("id")
+            .whereRef("invoice_recorded_draft.invoice_id", "=", "invoice.id"),
+        ),
+      ),
     )
     .where((expression) =>
       expression.not(

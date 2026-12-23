@@ -19,7 +19,7 @@ afterAll(() => memory.close());
 const PARTY = "0193f1d2-0000-7000-8000-000000000001";
 
 test("the migrations are named, forward only, and record themselves in invoice_migration", () => {
-  expect(createInvoiceMigrations().map(({ name }) => name)).toEqual(["0001-invoice"]);
+  expect(createInvoiceMigrations().map(({ name }) => name)).toEqual(["0001-invoice", "0002-invoice-recorded-draft"]);
   expect(INVOICE_MIGRATION_TABLE).toBe("invoice_migration");
   expect(createInvoiceMigrations({ schema: "shop", actorTable: "people.actor" })[0]!.sql).toContain("people.actor");
 });
