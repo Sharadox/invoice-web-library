@@ -159,6 +159,7 @@ export function InvoiceRecordForm({
           />
         </div>
         <FileDrop
+          className={styles.drop}
           accept="application/pdf"
           createUpload={createUpload}
           completeUpload={completeUpload}
