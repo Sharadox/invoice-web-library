@@ -2,6 +2,10 @@
 
 What changed in each version of `@sharadox/invoice-web-library`, newest first.
 
+## 0.2.8
+
+Uses the newest development builds (web-library 0.12.1-development.75, interface-web-library 0.5.5-development.59 and the libraries below them), so the Luis Pires Decor sites install one copy of each.
+
 ## 0.2.7
 
 InvoiceRecordForm: Save Draft keeps the figures shown after "Draft saved."; a `kind` property (a draft's own kind) hides Type and names the button ("Record Credit Note", "Registar Nota de Crédito").
