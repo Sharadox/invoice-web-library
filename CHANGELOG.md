@@ -2,6 +2,10 @@
 
 What changed in each version of `@sharadox/invoice-web-library`, newest first.
 
+## 0.2.12
+
+A document without a number yet says No Number Yet (Ainda sem Número) in its Number column, never its state a second time; interface-web-library 0.5.9, file-web-library 0.1.11, money-web-library 0.1.8.
+
 ## 0.2.11
 
 Built with interface-web-library 0.5.8-development.69 and the newest file and money builds.

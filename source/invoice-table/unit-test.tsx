@@ -60,7 +60,9 @@ test("shows each document, its number a link, with its type, date, total and sta
   expect(screen.getAllByText("€123.00").length).toBeGreaterThan(0);
   expect(screen.getAllByText("Sent").length).toBeGreaterThan(0);
   expect(screen.getAllByText("Partly Credited").length).toBeGreaterThan(0);
-  expect(screen.getAllByRole("link", { name: "Waiting" }).length).toBeGreaterThan(0);
+  // A draft's number says it has none yet, never its state again (a phone's card shows both).
+  expect(screen.getAllByRole("link", { name: "No Number Yet" }).length).toBeGreaterThan(0);
+  expect(screen.queryAllByRole("link", { name: "Waiting" })).toEqual([]);
 });
 
 test("in Portuguese, without a client column", async () => {
@@ -68,6 +70,7 @@ test("in Portuguese, without a client column", async () => {
   expect(screen.getAllByText("Fatura-Recibo").length).toBeGreaterThan(0);
   expect(screen.queryByText("Cliente")).toBeNull();
   expect(screen.getAllByText("Parcialmente Creditado").length).toBeGreaterThan(0);
+  expect(screen.getAllByRole("link", { name: "Ainda sem Número" }).length).toBeGreaterThan(0);
 });
 
 test("while the first page is on its way, skeleton rows; with none, the empty state", async () => {
