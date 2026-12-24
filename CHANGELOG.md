@@ -2,6 +2,10 @@
 
 What changed in each version of `@sharadox/invoice-web-library`, newest first.
 
+## 0.2.11
+
+Built with interface-web-library 0.5.8-development.69 and the newest file and money builds.
+
 ## 0.2.10
 
 The record form's Choose PDF wraps inside its button when too narrow, so the form fits a dialog on a 320 px phone (its card no longer holds more than its width).
