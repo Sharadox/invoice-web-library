@@ -112,6 +112,7 @@ export const INVOICE_WORDS = {
     invoices: { en: "Invoices", pt: "Faturas" },
     loadingInvoices: { en: "Loading Invoices…", pt: "A carregar Faturas…" },
     noInvoices: { en: "No Invoices Yet", pt: "Ainda sem Faturas" },
+    noNumber: { en: "No Number Yet", pt: "Ainda sem Número" },
     noInvoicesText: {
       en: "Invoices, receipts and credit notes appear here once issued or recorded.",
       pt: "Faturas, recibos e notas de crédito aparecem aqui depois de emitidos ou registados.",

@@ -37,7 +37,7 @@ function InvoiceRows({ locale, page, readInvoicePage, invoiceHref, customerName,
     {
       key: "number",
       label: say(INVOICE_WORDS.field.number, locale),
-      cell: ({ number, state }) => number ?? say(INVOICE_WORDS.state[state], locale),
+      cell: ({ number }) => number ?? say(INVOICE_WORDS.invoice.noNumber, locale),
     },
     {
       key: "kind",
@@ -105,7 +105,7 @@ function LoadedInvoices({ invoices, ...properties }: InvoiceTableProperties) {
 }
 
 /**
- * Documents in a table (cards on a phone): Number (a link to the document; a draft shows Waiting), Type, Client
+ * Documents in a table (cards on a phone): Number (a link to the document; a draft, without one yet, says No Number Yet), Type, Client
  * (when `customerName` is given), Date, Total and State (with Credited or Partly Credited), a page at a time as the
  * list's end nears. Skeleton rows while the first page is on its way; an empty state with `addAction` when there is
  * none.
