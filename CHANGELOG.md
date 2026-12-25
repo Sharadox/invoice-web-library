@@ -2,6 +2,10 @@
 
 What changed in each version of `@sharadox/invoice-web-library`, newest first.
 
+## 0.2.14
+
+One copy of each library: interface 0.5.11, money 0.1.10, qr-code 0.1.10, file 0.1.13.
+
 ## 0.2.13
 
 Interface 0.5.10, file 0.1.12, money 0.1.9 (one copy across the sites); a unit test checks every titled card says what it is.
