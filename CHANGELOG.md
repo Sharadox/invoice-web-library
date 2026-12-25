@@ -2,6 +2,10 @@
 
 What changed in each version of `@sharadox/invoice-web-library`, newest first.
 
+## 0.2.15
+
+interface-web-library 0.5.12: a card's actions on one row, open lists never painted over.
+
 ## 0.2.14
 
 One copy of each library: interface 0.5.11-development.80, money 0.1.10-development.36, file 0.1.13-development.44.
