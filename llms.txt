@@ -1,19 +1,541 @@
-# invoice-web-library
+# @sharadox/invoice-web-library
 
 > Invoices for web applications: invoices, receipts and credit notes through a certified invoicing provider, or recorded from elsewhere, behind one provider interface.
 
-This file describes the repository itself, for language models and agents.
+Full documentation: https://sharadox.com/en/documentation/invoice-web-library
 
-- Repository: https://github.com/Sharadox/invoice-web-library (Sharadox organization; main branch `index`, work on `<feature>.development` → `development` → `index`)
-- Agents: AGENTS.md (purpose, layout, commands, rules, how its specialist agent works); the workspace guide is https://github.com/Sharadox/sharadox-tool/blob/index/AGENTS.md
-- Commands: pnpm install, pnpm test:unit, pnpm build, pnpm lint, pnpm type-check, pnpm verify
-- License: Sharadox Open Source License (Licença de Código Aberto Sharadox) 0.3.0; LICENSE.md links the binding Portuguese text (source/license/portuguese.md) and the English translation (source/license/english.md)
+Invoices for web applications: invoices, invoice-receipts, receipts and credit notes issued through a certified
+invoicing provider, or recorded from elsewhere, behind one provider interface.
 
-## What it does
+- **Portugal's rules:** only certified software may issue invoices there, so this library never makes a legal
+  document itself. A provider does (InvoiceXpress, Moloni), or the company makes it in its own program (Sage 50c) and
+  records it here with its number, ATCUD and PDF.
+- **One interface, `InvoicingProvider`:** issuing an invoice, an invoice-receipt, a credit note and a receipt; the
+  PDF; email; cancel; the monthly SAF-T (PT) file. Each provider says which of these it can do (`capabilities`), and
+  the library refuses what it can't (`provider-unsupported`).
+- **Providers included:** InvoiceXpress (API v3), Moloni (API v1, OAuth2), `recorded` (documents made elsewhere) and
+  `memory` (tests, previews). Each is tested against its documented requests and answers, never the network.
+- **Never twice:** a document is planned (a draft row, in the application's transaction), then issued with its id as
+  the provider's idempotency key. A provider that fails leaves the draft with its failure, and the hourly
+  `retryDraftInvoices` issues it later; a retry finds the document made before instead of making another.
+- **The Database rules:** Postgres tables built with `@sharadox/database-web-library`'s helpers: UUIDv7 ids, the audit
+  columns, one table per type (`invoice_invoice`, `invoice_credit_note`…, exactly one), one table per origin
+  (`invoice_draft`, `invoice_invoice_express`, `invoice_moloni`, `invoice_recorded`…, exactly one), presence tables
+  (`invoice_canceled`, `invoice_sent`, `invoice_file`).
+- **Money** is `@sharadox/money-web-library`'s (integer minor units); **files** are `@sharadox/file-web-library`'s (the
+  PDFs, checked as uploads before they are stored).
+- **Agent-first:** every action is a declared operation (`createInvoiceOperations`) with zod schemas.
+- **Screens:** the invoices table and the "record an invoice" form, in English and Portuguese, made of
+  `@sharadox/interface-web-library`'s pieces.
 
-- One `InvoicingProvider` interface (issue invoice, invoice-receipt, credit note, receipt; PDF; email; cancel; SAF-T month) with capabilities; providers: InvoiceXpress v3 (`invoice-express-provider`, API key), Moloni v1 (`moloni-provider`, OAuth2 via `moloni-grant`; no email or SAF-T in its API), `recorded` (documents made elsewhere, e.g. Sage 50c, typed in with number, ATCUD and PDF), `memory` (tests).
-- Documents are planned as drafts (`planInvoice`), issued idempotently (`issueDraftInvoice`, `issueInvoice`), retried hourly (`retryDraftInvoices`), recorded (`recordInvoice`, also turning a queued draft into the document made elsewhere with `draftInvoiceId`: with the records-only `recorded` provider, planned documents wait as drafts To Invoice), saved as a draft before the PDF is there (`saveInvoiceDraft`, its typed number and ATCUD in `recordedDraft` until recorded), canceled (`cancelInvoice`, same day only for provider documents), sent (`sendInvoice`), their PDF stored as a file-web-library file (`readInvoicePdf`), listed (`listInvoices`).
-- Operations for agents: `createInvoiceOperations(options)` → invoice-list, invoice-read, invoice-issue, invoice-credit, invoice-record, invoice-draft-save, invoice-cancel, invoice-pdf-read, invoice-send, invoice-saft-export (zod input and output, refusals as `{ "refused": reason }`).
-- Tables in the `platform` schema: invoice, its type tables, its origin tables (invoice_draft, invoice_invoice_express, invoice_moloni, invoice_memory, invoice_recorded), invoice_recorded_draft (presence: a draft's typed number and ATCUD), invoice_line, invoice_credit_note_of, invoice_receipt_of, invoice_file, invoice_issue_failed, invoice_canceled, invoice_sent.
-- Screens: `InvoiceTable`, `InvoiceRecordForm` (Record with the PDF; optional Save Draft without it), words in English and Portuguese (`invoice-words`).
-- Adding a provider: README, "Adding a provider".
+## Configuration
+
+`migrateInvoice(database, { schema, actorTable })` makes the tables (`platform` and `account.application_account` by
+default; give the same options every time, the migrations are checksummed). Every other function takes
+`InvoiceOptions`:
+
+| Option          | Meaning                                                                                                                            |
+| --------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `configuration` | `{ currency, pricesIncludeTax, timeZone }`: the company's currency (`EUR`), whether line prices include VAT, its time zone (dates) |
+| `provider`      | The `InvoicingProvider` the company issues through (below)                                                                         |
+| `readCustomer`  | `(partyId) => InvoiceCustomer`: the client's name, tax number, email and address, from the party library                           |
+| `files`         | file-web-library's `{ fileStorage, branch, area }`, where PDFs go (`<branch>/<area>/invoice/<id>.pdf`)                             |
+| `deliver`       | Optional: emails a document the provider can't (the application's own email with the PDF attached)                                 |
+| `onEvent`       | Optional: told `invoice-issued`, `invoice-failed`, `invoice-recorded`, `invoice-canceled`, `invoice-sent`                          |
+| `now`           | Optional clock, for tests                                                                                                          |
+
+### InvoiceXpress
+
+```ts
+const provider = createInvoiceExpressProvider({ apiKey: process.env.INVOICE_EXPRESS_API_KEY! });
+```
+
+`apiKey` (the account's API key, sent as the `api_key` query parameter, as v3 requires; v3 needs no account name);
+optional `sequenceId` (a series), `itemName` (`Service`) and `unit` (`service`) for the items, `taxName(basisPoints)`
+(the account's tax names, `IVA23` by default), `taxExemptionCode` (for lines at 0%, `M07`…), `paymentMechanisms`
+(our payment methods to InvoiceXpress's codes; `INVOICE_EXPRESS_PAYMENT_MECHANISMS` by default: card `CC`,
+multibanco `MB`, bank-transfer `TB`, cash `NU`, mb-way and credit `OU`).
+
+### Moloni
+
+```ts
+// Once, when the company connects Moloni (its OAuth2 sign-in):
+redirect(createMoloniAuthorizationAddress({ clientId, redirectUri }));
+const tokens = await requestMoloniTokens({ clientId, clientSecret }, { code, redirectUri });
+await tokenStore.write(tokens); // the application stores them, encrypted
+
+const provider = createMoloniProvider({
+  clientId,
+  clientSecret,
+  tokens: tokenStore,
+  companyId: 5,
+  documentSetId: 1,
+  productId: 9,
+  taxIds: { 2300: 1, 1300: 2, 600: 3 },
+  exemptionReason: "M07",
+  paymentMethodIds: { card: 1, "bank-transfer": 2, multibanco: 3, "mb-way": 4, cash: 5 },
+  customer: { languageId: 1, maturityDateId: 1, paymentMethodId: 1 },
+});
+```
+
+The access token lasts an hour and is refreshed (and written to `tokens`) a minute before it ends; the refresh token
+lasts 14 days, so a company that goes 14 days without an invoice signs in to Moloni again. Moloni's ids
+(`companyId`, `documentSetId`, the one generic `productId`, `taxIds` by rate in basis points, payment methods,
+language, maturity date) are the company's, read once from its Moloni account. Its sandbox is Moloni's demo company,
+which Moloni opens for a developer on request.
+
+### Recorded and memory
+
+`createRecordedInvoicingProvider()` can do nothing (its capabilities are empty): with it, documents are made
+elsewhere and entered with `recordInvoice` (and the form). What the application plans (a paid payment's
+invoice-receipt, say) is still planned, as a draft naming `recorded`, so recording the payment never depends on its
+document: the drafts are the To Invoice list (`listInvoices` with `states: ["draft"]`), each turned into the document
+made elsewhere with `recordInvoice({ draftInvoiceId, … })`. Issuing it at once (`issueInvoice`, `invoice-issue`) is
+refused as `provider-records-only`; `issueDraftInvoice` records a `provider-unsupported` failure (`invoice-failed`);
+the hourly retry tries nothing. A company that sets up an issuing provider later has its queued drafts (but receipts)
+issued by it. `createMemoryInvoicingProvider({ capabilities?, pdfPending? })`
+keeps its documents in memory (numbers `FT M/1`, ATCUD `MEMORY-1`), for tests and previews; `failNext(identifier)`
+makes the next call fail.
+
+## Which provider
+
+| Step                     | InvoiceXpress v3                           | Moloni v1                                                    | Recorded              |
+| ------------------------ | ------------------------------------------ | ------------------------------------------------------------ | --------------------- |
+| Invoice, invoice-receipt | Yes                                        | Yes                                                          | Typed in              |
+| Credit note              | Yes, against its own or any number         | Only against its own, and only if it gives line ids (below)  | Typed in (by the API) |
+| Receipt of an invoice    | Yes (partial payments)                     | Yes                                                          | Typed in (by the API) |
+| Never twice on a retry   | Yes (`proprietary_uid`, `Idempotency-Key`) | Documents yes (`our_reference`); receipts not (no reference) | Not needed            |
+| ATCUD                    | Yes                                        | Not in its documented answers (`N/D`)                        | Typed in              |
+| PDF                      | Yes                                        | Yes (`getPDFLink`)                                           | Uploaded              |
+| Email to the client      | Yes                                        | No: the application's `deliver`                              | `deliver`             |
+| Cancel (same day)        | Yes                                        | Yes                                                          | Recorded as canceled  |
+| SAF-T (PT) month         | Yes                                        | No: exported in Moloni's own screens                         | From Sage             |
+| Credentials              | One API key                                | OAuth2: client id and secret, tokens refreshed and stored    | None                  |
+
+**InvoiceXpress covers more of the flow.** Moloni can't email or export SAF-T through its API, documents no ATCUD in
+its answers, and needs each credited line's `document_product_id` (not in its documented `getOne` answer: credit
+notes are refused as `provider-unsupported` until its sandbox shows it), so its credit notes, ATCUD and the request
+format (`application/x-www-form-urlencoded` with `json=true`, as documented) wait on a test in its sandbox.
+
+## Example
+
+```ts
+import { issueInvoice } from "@sharadox/invoice-web-library/invoice-issue";
+import { retryDraftInvoices } from "@sharadox/invoice-web-library/invoice-retry";
+
+const invoice = await issueInvoice(
+  database,
+  {
+    kind: "invoice-receipt",
+    customerPartyId,
+    lines: [
+      {
+        description: "Reupholstering an armchair",
+        quantity: 1,
+        unitAmount: createMoney(12300, "EUR"),
+        taxRateBasisPoints: 2300,
+      },
+    ],
+  },
+  options,
+);
+if (invoice.state === "draft") notifyStaff(invoice.failures.at(-1)); // retried hourly
+
+// Inside a payment's transaction: plan it there, issue it after the commit.
+const id = await inTransaction(database, async (transaction) => {
+  await recordPayment(transaction, payment);
+  return planInvoice(transaction, { kind: "invoice-receipt", customerPartyId, lines }, options);
+});
+await issueDraftInvoice(database, id, options);
+
+// The hourly job:
+await retryDraftInvoices(database, options);
+```
+
+## Tables
+
+All in the schema given (`platform`), each with `id` (UUIDv7) and the audit columns.
+
+- `invoice`: `customer_party_id` (the party library's `party`, a plain id), `total_amount` and `tax_amount` (minor
+  units: the provider's figures once issued), `issued_on`.
+- Its type, exactly one: `invoice_invoice`, `invoice_invoice_receipt`, `invoice_receipt`, `invoice_credit_note`.
+- Its origin, exactly one: `invoice_draft` (`provider_identifier`: still to issue), `invoice_invoice_express`
+  (`external_id`, `number`, `atcud`, `permalink_token`), `invoice_moloni` and `invoice_memory` (`external_id`,
+  `number`, `atcud`), `invoice_recorded` (`number` unique, `atcud`).
+- `invoice_recorded_draft` (`number`, `atcud`): a presence table, the figures typed for a draft of a document made
+  elsewhere saved before its PDF (`saveInvoiceDraft`); recording it deletes the row.
+- `invoice_line`: `position`, `description`, `quantity` (3 decimals), `unit_amount`, `tax_rate_basis_points`.
+- `invoice_credit_note_of` (`credited_invoice_id`, `reason_text`) and `invoice_receipt_of` (`paid_invoice_id`,
+  `payment_method_identifier`): what a credit note credits and a receipt pays (`RESTRICT`: the invoice stays).
+- `invoice_file` (`file_id`, `RESTRICT`: the PDF's file is deleted first), `invoice_issue_failed`
+  (`message_identifier`, one per failed attempt), `invoice_canceled` (`reason_text`), `invoice_sent`.
+
+`INVOICE_OUTSIDE_REFERENCES` lists the references to other libraries' tables. Who acts is the transaction setting
+`<schema>.actor`, read by the audit trigger.
+
+## API
+
+Every module is imported by its folder: `@sharadox/invoice-web-library/<folder>`; types from `<folder>/type`.
+
+### Documents
+
+- **`invoice-issue`** `issueInvoice(database, plan, options)` (plan, then issue; refused `provider-records-only`
+  when the provider can't issue) and `issueDraftInvoice(database, invoiceId, options)` (issue a planned draft; a
+  failure is recorded and the draft answered; a provider that issues takes over a draft planned under one that
+  couldn't, but a receipt).
+- **`invoice-plan`** `planInvoice(database, plan, options)` → id: checks and stores a draft (`InvoicePlan`: an
+  invoice or invoice-receipt with `customerPartyId` and `lines`, a credit note with `creditedInvoiceId`, `lines` and
+  `reason`, a receipt with `paidInvoiceId`, `amount` and `paymentMethod`; `issuedOn` today by default). With a
+  provider that can't issue (`recorded`) the draft names it and waits for the document made elsewhere.
+- **`invoice-retry`** `retryDraftInvoices(database, options, { limit? })` → `{ issued, failed }` (nothing tried when
+  the provider can't issue).
+- **`invoice-record`** `recordInvoice(database, recording, options)`: a document made elsewhere (`InvoiceRecording`:
+  `InvoiceNewRecording` with its kind, client or source, and lines; or `InvoiceDraftRecording`, `{ draftInvoiceId,
+number, atcud, issuedOn, total, tax, fileId }`, which turns a queued draft into it, keeping its kind, client and
+  lines; a draft saved before its PDF is recorded the same way).
+- **`invoice-draft-save`** `saveInvoiceDraft(database, draft, options)`: a draft of a document made elsewhere, saved
+  before its PDF (`InvoiceDraftSave`: `{ kind: "invoice" | "invoice-receipt", customerPartyId, number, atcud,
+issuedOn, total, tax }`, or `{ draftInvoiceId, …figures }` for new figures of a draft there is). It stays a draft of
+  the `recorded` provider (To Invoice; never issued by a provider set up later), its typed number and ATCUD in the
+  document's `recordedDraft`, until `recordInvoice({ draftInvoiceId, …figures, fileId })`. The figures are checked
+  by **`invoice-figure-check`** `checkInvoiceFigures(figures, currency)`, as `recordInvoice` checks them.
+- **`invoice-cancel`** `cancelInvoice(database, { invoiceId, reason }, options)`.
+- **`invoice-send`** `sendInvoice(database, { invoiceId, to, subject?, body? }, options)`.
+- **`invoice-pdf-read`** `readInvoicePdf(database, invoiceId, options)` → `{ fileId }`; **`invoice-pdf-store`**
+  `storeInvoicePdf(server, invoiceId, bytes)`.
+- **`saft-export`** `exportSaft({ year, month }, options)` → `pending`, `ready` with `url`, or `empty`.
+- **`invoice-read`** `readInvoice(database, id, currency)` → `Invoice | null`; **`invoice-list`**
+  `listInvoices(database, { customerPartyId?, kinds?, states?, from?, to?, search?, cursor?, limit? }, currency)` →
+  `Page<InvoiceSummary>`; **`invoice-select`** the query both use.
+- **`invoice`** `INVOICE_KINDS`, `INVOICE_STATES` (`draft`, `issued`, `sent`, `canceled`), `INVOICE_ORIGINS`, the
+  limits, and the types `Invoice`, `InvoiceSummary`, `InvoiceLine`, `InvoiceCustomer`, `InvoiceConfiguration`.
+- **`invoice-refusal`** `InvoiceRefusal` (`reason`: see its type) and `isInvoiceRefusal`.
+- Helpers: `invoice-line-check`, `invoice-today`, `provider-amount`, `provider-call`, `conflict-refuse`.
+
+### Providers
+
+- **`invoicing-provider`** (type only) `InvoicingProvider`, `InvoicingCapability`, `ProviderDocument`,
+  `ProviderCreditNote`, `ProviderReceipt`, `IssuedDocument`, `ProviderReference`, `ProviderEmail`, `SaftPeriod`,
+  `SaftExport`; **`invoicing-provider-error`** `InvoicingProviderError` (`provider-unavailable`,
+  `provider-authentication`, `provider-refused`, `provider-missing`, `provider-conflict`, `provider-unsupported`).
+- **`invoice-express-provider`** `createInvoiceExpressProvider(options)`, `INVOICE_EXPRESS_ADDRESS`,
+  `INVOICE_EXPRESS_PAYMENT_MECHANISMS`.
+- **`moloni-provider`** `createMoloniProvider(options)`; **`moloni-grant`** `MOLONI_ADDRESS`,
+  `createMoloniAuthorizationAddress`, `requestMoloniTokens` (types `MoloniTokens`, `MoloniTokenStore`).
+- **`recorded-provider`** `createRecordedInvoicingProvider()`; **`memory-provider`** `createMemoryInvoicingProvider`.
+
+### Database and tests
+
+- **`invoice-migrate`** `migrateInvoice(database, options?)`; **`invoice-migration`** `createInvoiceMigrations`,
+  `INVOICE_MIGRATION_TABLE`, `INVOICE_TABLES`, `INVOICE_ISSUED_TABLES`, `INVOICE_OUTSIDE_REFERENCES`;
+  **`invoice-database`** (type) `InvoiceDatabase`.
+- **`test-invoice-database`** `createTestInvoiceDatabase()`: Postgres in memory with the tables, file-web-library's,
+  a memory file storage and `createActor`. **`test-invoice-options`** `createTestInvoiceOptions(memory, overrides?)`.
+- **`test-invoice-express`** `createTestInvoiceExpress()` and **`test-moloni`** `createTestMoloni()`: stand-ins for
+  the two APIs (a `fetch` answering the documented requests), with `requests`, `documents` and `failNext`.
+
+### Operations (agent-first)
+
+**`invoice-operation`** `createInvoiceOperations(options)` → `{ "invoice-list", "invoice-read", "invoice-issue",
+"invoice-credit", "invoice-record", "invoice-draft-save", "invoice-cancel", "invoice-pdf-read", "invoice-send", "invoice-saft-export" }`,
+each `{ name, way, description, input, output, run(database, input) }`. The application serves each at
+`/api/<object>/<verb>`, checks the Action it chooses in the operation's `way`, parses the input, and answers an
+`InvoiceRefusal` as `{ "refused": reason }`.
+
+### Screens
+
+- **`invoice-table`** `InvoiceTable({ locale, invoices, readInvoicePage, invoiceHref, customerName?, caption?, addAction? })`.
+- **`invoice-record-form`** `InvoiceRecordForm({ locale, customerPartyId, currency, today, onRecord, onDraftSave?, draft?, createUpload, completeUpload, send?, kind?, title? })`:
+  Record waits for the PDF, whose name shows once stored ("Chosen PDF: FR 14.pdf"); the fields and buttons wrap to
+  the form's width (one column in a phone's dialog); Save Draft (with `onDraftSave`) saves the figures without it and keeps them shown;
+  `draft` fills the form with a saved draft's figures; `kind` (a draft's own kind) hides Type and names the button
+  ("Record Credit Note", "Registar Nota de Crédito").
+- **`invoice-words`** `INVOICE_WORDS`, `say(text, locale)`, `explainInvoiceRefusal(refusal, locale)`.
+
+## Adding a provider
+
+1. **A module** `source/<name>-provider/` with `create<Name>Provider(options)` returning an `InvoicingProvider`:
+   its `identifier` (kebab case, the origin's name), its `capabilities`, and every method (an unsupported one throws
+   `InvoicingProviderError("provider-unsupported")`). Issue each document with the `invoiceId` as the provider's
+   idempotency key or reference, so a retry finds it; answer `IssuedDocument` with the provider's own number (with
+   its AT code, `FT 2027/14`), ATCUD and totals; map failures to `InvoicingProviderError` identifiers (unreachable
+   `provider-unavailable`, keys `provider-authentication`, refusals `provider-refused`…). Amounts cross with
+   `readProviderAmount` and `writeProviderAmount`.
+2. **A stand-in** `source/test-<name>/`, a `fetch` answering the provider's documented requests, and tests of the
+   provider against it (never the network), to 100% coverage.
+3. **A migration** (a new numbered one, never an edit): its origin table `invoice_<name>` (`invoice_id` unique,
+   `external_id` unique, `number`, `atcud`, and what else it gives), and the `invoice_origin` exactly-one check made
+   again with the new table in its list (database-web-library's `createTypeCheck`).
+4. **The names:** the identifier in `INVOICE_ORIGINS`, its table in `INVOICE_ISSUED_TABLES` and `INVOICE_TABLES`,
+   and its columns in `invoice-select`'s joins (the number, ATCUD and external id coalesce over every origin).
+5. **The README's table** of what it can do, and a changelog entry.
+
+## Install
+
+```sh
+pnpm add @sharadox/invoice-web-library
+```
+
+## API
+
+Each export in a line: its signature and the first sentence of its JSDoc. Its properties, examples and the rest of its words: https://sharadox.com/en/documentation/invoice-web-library.
+
+### `@sharadox/invoice-web-library/conflict-refuse`
+
+- `refuseConflict(work: () => Promise<Result>, reason: InvoiceRefusalReason): Promise<Result>`: Runs a write whose unique violation (23505) means a refusal (`number-taken`, `file-in-use`); any other error is thrown as it is.
+
+### `@sharadox/invoice-web-library/invoice`
+
+- `INVOICE_KINDS: readonly ["invoice", "invoice-receipt", "receipt", "credit-note"]`: The document types, in the order screens list them.
+- `INVOICE_STATES: readonly ["draft", "issued", "sent", "canceled"]`: The states of a document (see `InvoiceState`).
+- `INVOICE_ORIGINS: readonly ["draft", "invoice-express", "moloni", "memory", "recorded"]`: Where a document comes from (see `InvoiceOrigin`).
+- `INVOICE_DESCRIPTION_MAXIMUM_LENGTH: 200`: The longest line description, the providers' limit (InvoiceXpress takes 200 characters).
+- `INVOICE_LINE_MAXIMUM: 500`: The most lines a document takes.
+- `INVOICE_NUMBER_MAXIMUM_LENGTH: 60`: The longest number or ATCUD typed in for a document made elsewhere.
+- `INVOICE_REASON_MAXIMUM_LENGTH: 2000`: The longest reason for a cancellation or a credit note.
+- `type InvoiceKind = typeof INVOICE_KINDS[number]`: A document's type: an invoice (fatura), an invoice-receipt (fatura-recibo), a receipt (recibo) or a credit note (nota de crédito).
+- `type InvoiceState = typeof INVOICE_STATES[number]`: Where a document is in its life: `draft` (planned, not yet final at the provider: it may have failed and waits for the hourly retry), `issued` (final, with its number and ATCUD), `sent` (emailed to the client), `canceled` (annulled).
+- `type InvoiceOrigin = typeof INVOICE_ORIGINS[number]`: Who made the document final: an invoicing provider (`invoice-express`, `moloni`, `memory`), someone typing in a document made elsewhere (`recorded`), or no one yet (`draft`).
+- `type InvoiceCreditState = "none" | "partial" | "full"`: How much of an invoice credit notes have taken back: nothing, part, or all of it.
+- `interface InvoiceLineInput`: One line as given: what was sold, how many (a decimal string or number, up to 3 decimals), the price of one and its tax rate.
+- `interface InvoiceLine`: One line as stored: what was sent to the provider.
+- `interface InvoiceIssueFailure`: A failed attempt to issue a draft: why (a message identifier the screens translate) and when.
+- `interface Invoice`: One document with everything known about it.
+- `type InvoiceSummary = Omit<Invoice, "lines" | "failures">`: One document as lists show it.
+- `interface InvoiceCustomer`: The client a provider issues a document to, read from the application's Party when the document is issued.
+- `interface InvoiceConfiguration`: The company's invoicing settings.
+
+### `@sharadox/invoice-web-library/invoice-cancel`
+
+- `cancelInvoice(database: Kysely<InvoiceDatabase>, properties: { invoiceId: string; reason: string }, options: InvoiceOptions): Promise<Invoice>`: Cancels (annuls) a document, with why.
+
+### `@sharadox/invoice-web-library/invoice-database`
+
+- `interface AuditColumns`: The four audit columns every table has, kept by the audit trigger.
+- `interface Row extends AuditColumns`: A row's own id: a UUIDv7 the database makes unless given.
+- `interface InvoiceMark extends Row`: A table holding nothing but the document it marks (a type or a fact).
+- `interface InvoiceTable extends Row`: A row's own id: a UUIDv7 the database makes unless given.
+- `interface InvoiceCreditNoteOfTable extends InvoiceMark`: A table holding nothing but the document it marks (a type or a fact).
+- `interface InvoiceReceiptOfTable extends InvoiceMark`: A table holding nothing but the document it marks (a type or a fact).
+- `interface InvoiceLineTable extends InvoiceMark`: A table holding nothing but the document it marks (a type or a fact).
+- `interface InvoiceDraftTable extends InvoiceMark`: A table holding nothing but the document it marks (a type or a fact).
+- `interface InvoiceIssuedTable extends InvoiceMark`: A table holding nothing but the document it marks (a type or a fact).
+- `interface InvoiceInvoiceExpressTable extends InvoiceIssuedTable`: A table holding nothing but the document it marks (a type or a fact).
+- `interface InvoiceRecordedTable extends InvoiceMark`: A table holding nothing but the document it marks (a type or a fact).
+- `type InvoiceRecordedDraftTable = InvoiceRecordedTable`: A draft of a document made elsewhere, saved before its PDF: its number and ATCUD as printed.
+- `interface InvoiceFileTable extends InvoiceMark`: A table holding nothing but the document it marks (a type or a fact).
+- `interface InvoiceIssueFailedTable extends InvoiceMark`: A table holding nothing but the document it marks (a type or a fact).
+- `interface InvoiceCanceledTable extends InvoiceMark`: A table holding nothing but the document it marks (a type or a fact).
+- `interface InvoiceDatabase`: The invoice tables, in the schema their migrations were applied to.
+
+### `@sharadox/invoice-web-library/invoice-draft-save`
+
+- `saveInvoiceDraft(database: Kysely<InvoiceDatabase>, draft: InvoiceDraftSave, properties: Pick<InvoiceOptions, "configuration">): Promise<Invoice>`: Saves a draft of a document made elsewhere (Sage 50c) before its PDF is there: its figures as printed (number and ATCUD, date, total, tax, checked as `recordInvoice` checks them) in `invoice_recorded_draft`, the document staying a draft of the `recorded` provider (listed To Invoice, never issued by a provider set up later).
+- `interface InvoiceNewDraftSave extends InvoiceDraftFigures`: A new draft of a document made elsewhere (Sage 50c), typed in before its PDF: its type, its client and its figures.
+- `interface InvoiceDraftUpdate extends InvoiceDraftFigures`: New figures for a draft: one saved before (`InvoiceNewDraftSave`) or one queued To Invoice.
+- `type InvoiceDraftSave = InvoiceNewDraftSave | InvoiceDraftUpdate`: A draft of a document made elsewhere to save: a new one, or new figures for one there is.
+
+### `@sharadox/invoice-web-library/invoice-express-provider`
+
+- `INVOICE_EXPRESS_ADDRESS: "https://api-v3.app.invoicexpress.com"`: InvoiceXpress's API v3 address.
+- `INVOICE_EXPRESS_PAYMENT_MECHANISMS: Readonly<Record<string, string>>`: Payment methods as SAF-T payment mechanisms (`CC` card, `MB` Multibanco, `TB` transfer, `NU` cash, `OU` other): MB WAY and credit on a referrer's account are `OU` until the accountant says otherwise.
+- `createInvoiceExpressProvider(properties: InvoiceExpressOptions): InvoicingProvider`: The InvoiceXpress provider (API v3, a certified Portuguese invoicing service): every document is created as a draft with the library's invoice id as `proprietary_uid` (a repeat returns the same document, so a retry never issues twice), then finalized with `change-state`; receipts are partial payments of an invoice (with the id as `Idempotency-Key`); PDFs, emails, cancellations and the monthly SAF-T export are the API's own.
+- `interface InvoiceExpressOptions`: How an InvoiceXpress account issues documents.
+
+### `@sharadox/invoice-web-library/invoice-figure-check`
+
+- `checkInvoiceFigures(properties: InvoiceDraftFigures, currency: string): { number: string; atcud: string }`: Checks the figures of a document made elsewhere as typed (its number and ATCUD, date, total and tax in the company's currency) and answers its number and ATCUD trimmed.
+
+### `@sharadox/invoice-web-library/invoice-issue`
+
+- `issueDraftInvoice(database: Kysely<InvoiceDatabase>, invoiceId: string, options: InvoiceOptions): Promise<Invoice>`: Issues a draft at its provider (outside any transaction, so plan it and commit first): the client read from its Party, the lines as planned, the same invoice id on every attempt (providers issue it once).
+- `issueInvoice(database: Kysely<InvoiceDatabase>, plan: InvoicePlan, options: InvoiceOptions): Promise<Invoice>`: Plans a document and issues it at once (`planInvoice`, then `issueDraftInvoice` after the plan is stored): what the API's `invoice-issue` does.
+
+### `@sharadox/invoice-web-library/invoice-line-check`
+
+- `checkInvoiceLines(lines: readonly InvoiceLineInput[], currency: string): ProviderLine[]`: A document's lines, checked and written as stored and sent: 1 to 500 of them, each with a description (trimmed, 1–200 characters), a quantity above zero with at most three decimals, a unit amount in the company's currency (never negative) and a tax rate of 0–10000 basis points.
+
+### `@sharadox/invoice-web-library/invoice-list`
+
+- `listInvoices(database: Kysely<InvoiceDatabase>, properties: InvoiceListInput, currency: string): Promise<Page<InvoiceSummary>>`: A page of documents, newest first (by date, then as made), up to 100 at a time (`readPage`): all of them, or those of one client, of some kinds or states, dated within `from`–`to`, or whose number holds `search`.
+- `interface InvoiceListInput extends PageInput`: Which documents to list: of one client, of some kinds or states, dated within a span, a page at a time.
+
+### `@sharadox/invoice-web-library/invoice-migrate`
+
+- `migrateInvoice(database: Kysely<Schema>, options?: InvoiceMigrationOptions): Promise<string[]>`: Creates or updates the invoice tables on their own, in their schema (`platform` by default, made when missing), recorded in `invoice_migration`, then puts the connection's search path back.
+
+### `@sharadox/invoice-web-library/invoice-migration`
+
+- `INVOICE_MIGRATION_TABLE: "invoice_migration"`: The table that records which invoice migrations a database has applied, when they run on their own.
+- `INVOICE_ISSUED_TABLES: { invoice-express: "invoice_invoice_express"; moloni: "invoice_moloni"; memory: "invoice_memory" }`: Each issuing provider's table: the document's id, number and ATCUD there.
+- `INVOICE_TABLES: readonly ["invoice", "invoice_invoice", "invoice_invoice_receipt", "invoice_receipt", "invoice_credit_note", "invoice_credit_note_of", "invoice_receipt_of", "in…`: Every table the migrations make.
+- `INVOICE_OUTSIDE_REFERENCES: readonly InvoiceOutsideReference[]`: The columns naming another library's things by id, without a foreign key, so this library depends on no other domain library's tables: an application composing them (the platform's link migrations) adds the keys, each `RESTRICT` (a legal document keeps its client and its PDF for 10 years).
+- `createInvoiceMigrations(properties?: InvoiceMigrationOptions): Migration[]`: The invoice tables, forward only, for a schema (the migrations run with it first in the search path), by the workspace's Database rules: `invoice` (client, totals in minor units, date), its type (exactly one of `invoice_invoice`, `invoice_invoice_receipt`, `invoice_receipt`, `invoice_credit_note`), what a credit note credits (with why) and what a receipt pays (with how it was paid; `RESTRICT`), its lines, its origin (exactly one of `invoice_draft` with the provider that issues it, each provider's table, `invoice_recorded`: a draft becomes issued by swapping its row in one transaction), its PDF, its failed attempts, and the facts `invoice_canceled` and `invoice_sent`; then `invoice_recorded_draft` (the number and ATCUD typed for a draft of a document made elsewhere, saved before its PDF).
+- `interface InvoiceMigrationOptions`: Where the invoice tables go, and whom their audit columns name.
+- `interface InvoiceOutsideReference`: A column naming a thing of another library, which an application composing both gives a foreign key.
+
+### `@sharadox/invoice-web-library/invoice-operation`
+
+- `createInvoiceOperations(options: InvoiceOptions): { invoice-list; invoice-read; invoice-issue; invoice-credit; invoice-record; invoice-draft-save; invoice-cancel; invoice-pdf-read; … 2 more }`: The invoice operations, each declared once for an application's operation registry (its API routes, server actions, OpenAPI and `llms.txt`): `invoice-list`, `invoice-read`, `invoice-issue` (an invoice, invoice-receipt or receipt through the provider), `invoice-credit` (a credit note), `invoice-record` (a document made elsewhere), `invoice-draft-save` (its draft, before its PDF), `invoice-cancel`, `invoice-pdf-read`, `invoice-send` and `invoice-saft-export`.
+- `type InvoiceOperationWay = "create" | "read" | "write" | "delete"`: The four ways of an Action in the account system.
+- `interface InvoiceOperation`: One operation an API (and an agent) can call, declared once: its name (`<object>-<verb>`, served at `/api/<object>/<verb>`), the way of the Action it needs (the application picks the Action: `invoice`, or a client's `own-work` for reading their own), what it does, its input and output schemas, and what runs it with the parsed input.
+
+### `@sharadox/invoice-web-library/invoice-options`
+
+- `type InvoiceEvent = { type: "invoice-issued"; invoice: Invoice } | { type: "invoice-failed"; invoice: Invoice; messageIdentifier: string } | { type: "invoice-recorded"; invoice: In…`: Something that happened to a document, for the application (emails, Communications, the feed).
+- `interface InvoiceOptions`: What the invoice functions work with: the company's settings, its provider, and the application's parts.
+
+### `@sharadox/invoice-web-library/invoice-pdf-read`
+
+- `readInvoicePdf(database: Kysely<InvoiceFileDatabase>, invoiceId: string, options: InvoiceOptions): Promise<{ fileId: string }>`: A document's PDF as a file (file-web-library's id, which the application serves at `/file/<id>.pdf`): the one stored, or the provider's, fetched and stored the first time.
+
+### `@sharadox/invoice-web-library/invoice-pdf-store`
+
+- `INVOICE_PDF_MAXIMUM_BYTES: number`: The largest PDF kept for a document.
+- `storeInvoicePdf(server: FileServer<InvoiceFileDatabase>, invoiceId: string, bytes: Uint8Array): Promise<string>`: Stores a document's PDF (a provider's) with file-web-library: checked as any upload is (`checkUpload`, PDF only: no JavaScript, actions or embedded files), its file row (thing `invoice`) and the document's `invoice_file` in one transaction, then its object (a storage that fails removes the row again and throws).
+
+### `@sharadox/invoice-web-library/invoice-plan`
+
+- `planInvoice(database: Kysely<InvoiceDatabase>, plan: InvoicePlan, options: InvoiceOptions): Promise<string>`: Plans a document the provider will issue: its row, type, lines and totals (money-web-library's `calculateTotals`, the company's `pricesIncludeTax`), what it credits or pays, and its draft naming the provider, in one transaction (the caller's, when it is in one), without calling the provider: `issueDraftInvoice` does, after the commit (a provider call never holds a transaction open, and a draft that fails is retried by `retryDraftInvoices`).
+- `type InvoicePlan = { kind: "invoice" | "invoice-receipt"; customerPartyId: string; lines: InvoiceLineInput[]; issuedOn?: string } | { kind: "credit-note"; creditedInvoiceId: strin…`: A document to issue through the provider: an invoice (for an amount owed) or an invoice-receipt (for a payment received) to a client, with its lines; a credit note of an issued invoice, with its lines and why; or a receipt of a payment of an issued invoice.
+
+### `@sharadox/invoice-web-library/invoice-read`
+
+- `readInvoice(database: Kysely<InvoiceDatabase>, invoiceId: string, currency: string): Promise<Invoice | null>`: One document with its lines (in order) and its failed attempts (oldest first), or null when there is none.
+
+### `@sharadox/invoice-web-library/invoice-record`
+
+- `recordInvoice(database: Kysely<InvoiceFileDatabase>, recording: InvoiceRecording, options: Pick<InvoiceOptions, "configuration" | "files" | "onEvent">): Promise<Invoice>`: Records a document made elsewhere (the `recorded` provider's way, and any company's documents made before): its row, type, number and ATCUD (`invoice_recorded`), its PDF (a file of file-web-library's that is a PDF), its lines when given, and what it credits or pays, in one transaction.
+- `interface InvoiceDraftFigures`: What a document made elsewhere carries, as printed, but its PDF: its legal number and ATCUD, its date, total and tax.
+- `interface InvoiceRecordedFigures extends InvoiceDraftFigures`: What every document made elsewhere carries, as printed: its legal number and ATCUD, its date, total, tax and PDF.
+- `interface InvoiceNewRecording extends InvoiceRecordedFigures`: A new document made elsewhere (Sage 50c), typed in: its type, its client (or, for a credit note or a receipt, the document it credits or pays, whose client it takes), its figures, and optionally its lines.
+- `interface InvoiceDraftRecording extends InvoiceRecordedFigures`: The document made elsewhere for a queued draft (one planned with a provider that can't issue, listed To Invoice): the draft's id and the figures; its kind, client, lines and what it credits or pays are the draft's.
+- `type InvoiceRecording = InvoiceNewRecording | InvoiceDraftRecording`: A document made elsewhere: a new one, or the one made for a queued draft.
+
+### `@sharadox/invoice-web-library/invoice-record-form`
+
+- `InvoiceRecordForm(properties: InvoiceRecordFormProperties): Element`: The "record an invoice" form, for documents made in another invoicing program (Sage 50c): Type, Number and ATCUD as printed, Date, Total and VAT, and the PDF (dropped or chosen, uploaded with file-web-library, its name shown once stored), then Record, with a spinner while it saves and a notification of the result.
+- `interface InvoiceRecordFormProperties extends UploadActions`
+
+### `@sharadox/invoice-web-library/invoice-refusal`
+
+- `class InvoiceRefusal extends Error`: An invoice operation refused for a known reason (see `InvoiceRefusalReason`): the operations answer it as `{ refused: reason }`, and screens translate it.
+- `isInvoiceRefusal(error: unknown): error is InvoiceRefusal`: Whether something thrown is an `InvoiceRefusal`.
+- `type InvoiceRefusalReason = "invoice-missing" | "file-missing" | "files-missing" | "lines-invalid" | "amount-invalid" | "date-invalid" | "number-invalid" | "atcud-invalid" | "reason-invali…`: Why an invoice function refused (a reason key; words for it come from `INVOICE_WORDS` or the application): - `invoice-missing`, `file-missing`: no such thing; - `files-missing`: the application gave no file storage for PDFs; - `lines-invalid`, `amount-invalid`, `date-invalid`, `number-invalid`, `atcud-invalid`, `reason-invalid`, `email-invalid`, `period-invalid`, `payment-method-invalid`: a value that isn't one; - `number-taken`: another recorded document has that number; - `file-in-use`: that PDF is already another document's; - `file-not-pdf`: the file given for a recorded document isn't a PDF; - `invoice-draft`: not final yet (it can't be sent, credited, canceled or paid); - `invoice-not-draft`: already final, so no document made elsewhere can be recorded for it; - `invoice-canceled`: already canceled; - `invoice-not-creditable`: only invoices and invoice-receipts take credit notes; - `invoice-not-payable`: only invoices take receipts; - `credit-exceeded`: the credit notes would take back more than the invoice's total; - `payment-exceeded`: the receipts would cover more than the invoice's total; - `cancel-too-late`: only a document dated today can be canceled (credit it instead); - `invoice-in-use`: a credit note or a receipt depends on it (cancel those first); - `provider-other`: another provider issued it, so this one can't change it; - `provider-records-only`: the provider issues nothing (`recorded`), so a document can't be issued at once (`issueInvoice`, the `invoice-issue` operation): record the document made elsewhere instead (planned documents wait as drafts for it); - `provider-unsupported`: the provider can't do that (the application does it: sends the PDF itself, say); - `pdf-pending`: the provider is still making the PDF (ask again shortly); - `provider-unavailable`, `provider-authentication`, `provider-refused`, `provider-missing`, `provider-conflict`: the provider failed (see `InvoicingProviderErrorIdentifier`).
+
+### `@sharadox/invoice-web-library/invoice-retry`
+
+- `retryDraftInvoices(database: Kysely<InvoiceDatabase>, options: InvoiceOptions, properties?: { limit?: number }): Promise<{ issued: number; failed: number }>`: The hourly job: issues again every draft this provider is to issue (not canceled), oldest first, up to `limit` (50 by default), one at a time, with the drafts planned under a provider that couldn't issue (but receipts: see `issueDraftInvoice`), which it takes over; never a draft saved from a document made elsewhere (`saveInvoiceDraft`).
+
+### `@sharadox/invoice-web-library/invoice-select`
+
+- `INVOICE_KIND_SQL: RawBuilder<"invoice" | "invoice-receipt" | "receipt" | "credit-note">`: The SQL of a document's kind.
+- `INVOICE_STATE_SQL: RawBuilder<"draft" | "issued" | "sent" | "canceled">`: The SQL of a document's state.
+- `selectInvoiceSummaries(database: Kysely<InvoiceDatabase>): SelectQueryBuilder<{ invoice: InvoiceTable; invoice_invoice_express: Nullable<InvoiceInvoiceExpressTable>; invoice_moloni: Nullable<InvoiceIssuedTable>; invoice…`: Every document's summary as one query (its kind, state, origin, number and ATCUD from whichever origin table it has, the figures typed for a draft of a document made elsewhere, its PDF, what it credits or pays, what its credit notes took back), for `where`, ordering and paging.
+- `toInvoiceSummary(row: { id; customer_party_id; total_amount; tax_amount; created_at; permalink_token; credited_invoice_id; paid_invoice_id; … 13 more }, currency: string): InvoiceSummary`: A summary row as the `InvoiceSummary` lists show, its amounts as Money in the company's currency.
+- `type InvoiceSummaryRow = Awaited<ReturnType<ReturnType<typeof selectInvoiceSummaries>["executeTakeFirstOrThrow"]>>`: One row of `selectInvoiceSummaries`.
+
+### `@sharadox/invoice-web-library/invoice-send`
+
+- `sendInvoice(database: Kysely<InvoiceDatabase>, properties: { invoiceId: string } & ProviderEmail, options: InvoiceOptions): Promise<Invoice>`: Emails a final document to the client: through its provider when the provider issued it and can (`email`), else through the application's `deliver` (its own email with the PDF attached); then records `invoice_sent` (once) and tells `invoice-sent`.
+
+### `@sharadox/invoice-web-library/invoice-table`
+
+- `InvoiceTable(properties: InvoiceTableProperties): Element`: Documents in a table (cards on a phone): Number (a link to the document; a draft, without one yet, says No Number Yet), Type, Client (when `customerName` is given), Date, Total and State (with Credited or Partly Credited), a page at a time as the list's end nears.
+- `interface InvoiceTableProperties`
+
+### `@sharadox/invoice-web-library/invoice-today`
+
+- `invoiceToday(properties: Pick<InvoiceOptions, "configuration" | "now">): string`: Today's date in the company's time zone (`2027-03-29`), by the options' clock.
+
+### `@sharadox/invoice-web-library/invoice-words`
+
+- `INVOICE_WORDS: { common; invoice; field; kind; state; credit; refusal }`: Every word of the invoice screens, in English and European Portuguese (Portugal's legal names of the documents): Title Case for labels, buttons and headings (Portuguese with its small words in lowercase), sentences for the rest.
+- `say(text: InvoiceText, locale: InvoiceLocale): string`: A text in the reader's language.
+- `explainInvoiceRefusal(properties: { reason: string }, locale: InvoiceLocale): string`: The words of a refusal's reason (an invoice function's, or the application's own, which falls back to a generic sentence).
+- `pdfDropWords(locale: InvoiceLocale): FileDropWords`: The words of the PDF's drop zone (file-web-library's `FileDrop`), its upload refusals explained: a file that isn't a PDF says so, any other the generic sentence.
+- `type InvoiceLocale = "en" | "pt"`: The languages of the invoice screens: English and European Portuguese.
+- `type InvoiceText = Record<InvoiceLocale, string>`: A text in every language of the screens.
+
+### `@sharadox/invoice-web-library/invoicing-provider`
+
+- `type InvoicingCapability = "issue" | "pdf" | "email" | "cancel" | "saft"`: What a provider can do, so an application knows what to do itself: `issue` (invoices, invoice-receipts, credit notes and receipts), `pdf` (read a document's PDF), `email` (send a document to the client), `cancel` (annul a document at the provider), `saft` (export the SAF-T (PT) file of a month).
+- `interface ProviderReference`: A document the provider issued, as it knows it: its type and its own id.
+- `interface ProviderLine`: One line sent to the provider.
+- `interface ProviderDocument`: An invoice or invoice-receipt to issue.
+- `interface ProviderCreditNote extends ProviderDocument`: A credit note to issue, against a document the provider issued or one made elsewhere (by its number).
+- `interface ProviderReceipt`: A receipt to issue for a payment of an invoice the provider issued.
+- `interface IssuedDocument`: A document the provider made final.
+- `interface ProviderEmail`: An email the provider sends with the document.
+- `interface SaftPeriod`: A month of documents for the accountant.
+- `type SaftExport = { status: "pending" } | { status: "ready"; url: string } | { status: "empty" }`: The SAF-T file: still being made, ready at an address (valid for a while), or nothing to export that month.
+- `interface InvoicingProvider`: A certified invoicing service (or a stand-in), behind which this library issues every document.
+
+### `@sharadox/invoice-web-library/invoicing-provider-error`
+
+- `class InvoicingProviderError extends Error`: A provider's failure: its identifier (see `InvoicingProviderErrorIdentifier`), and the provider's own messages for logs (never a key or a token).
+- `isInvoicingProviderError(error: unknown): error is InvoicingProviderError`: Whether something thrown is an `InvoicingProviderError`.
+- `type InvoicingProviderErrorIdentifier = "provider-unavailable" | "provider-authentication" | "provider-refused" | "provider-missing" | "provider-conflict" | "provider-unsupported"`: Why a provider failed, stored as the draft's `invoice_issue_failed.message_identifier` and translated by screens: `provider-unavailable` (network, 5xx: retried), `provider-authentication` (a wrong or expired key or token), `provider-refused` (the provider refused the document's data), `provider-missing` (no such document there), `provider-conflict` (its state doesn't allow it, or company data is missing), `provider-unsupported` (it can't do that).
+
+### `@sharadox/invoice-web-library/memory-provider`
+
+- `createMemoryInvoicingProvider(properties?: MemoryInvoicingOptions): InvoicingProvider & MemoryInvoicingProvider`: An invoicing provider in memory, for tests and previews without a provider's account: it issues every document at once (once per invoice id, as the real ones, which is also its id there), numbers them `FT M/1`, `FR M/2`… with an ATCUD `MEMORY-<n>`, computes totals with money-web-library, makes real one-page PDFs, and keeps everything in `documents`.
+- `interface MemoryDocument extends IssuedDocument`: A document the memory provider issued.
+- `interface MemoryInvoicingProvider`: The memory provider, with what it issued in view and a way to make its next call fail.
+- `interface MemoryInvoicingOptions`: How the memory provider behaves.
+
+### `@sharadox/invoice-web-library/moloni-grant`
+
+- `MOLONI_ADDRESS: "https://api.moloni.pt/v1"`: Moloni's API v1 address.
+- `createMoloniAuthorizationAddress(properties: { clientId: string; redirectUri: string }): string`: The address to send a person to so they let the application use their Moloni company (OAuth 2.0's first step, for web applications): Moloni sends them back to `redirectUri` with `?code=…`, for `requestMoloniTokens`.
+- `requestMoloniTokens(properties: MoloniDeveloper, grant: { code: string; redirectUri: string } | { refreshToken: string }): Promise<MoloniTokens>`: Moloni's tokens, for an authorization code (`{ code, redirectUri }`, the web flow) or a refresh token (`{ refreshToken }`, before the access token's hour is over): a GET to `/grant/`, as Moloni documents it.
+- `interface MoloniTokens`: Moloni's tokens: the access token (an hour) and the refresh token (14 days), and when the access token expires (milliseconds since 1970).
+- `interface MoloniTokenStore`: Where the application keeps Moloni's tokens between requests (they are secrets: an encrypted row, or the credentials store).
+- `interface MoloniDeveloper`: The developer credentials of a Moloni application (Moloni's Área de Cliente: Developer ID, Client Secret, Redirect URI).
+
+### `@sharadox/invoice-web-library/moloni-provider`
+
+- `createMoloniProvider(options: MoloniOptions): InvoicingProvider`: The Moloni provider (API v1, a certified Portuguese invoicing service, OAuth 2.0): invoices, invoice-receipts and credit notes are inserted closed (`status: 1`) with the library's invoice id as `our_reference`, looked for first so a retry never issues twice; receipts settle an invoice; PDFs come from `documents/getPDFLink`, cancellations from `documents/documentCancel`.
+- `interface MoloniOptions extends MoloniDeveloper`: How a Moloni company issues documents.
+
+### `@sharadox/invoice-web-library/provider-amount`
+
+- `readProviderAmount(value: string | number, currency: string): Money`: An amount a provider wrote in major units (`221.4`, `"221.40"`), as Money in minor units, rounded half up.
+- `writeProviderAmount(money: Money): number`: Money as the number in major units providers' JSON takes (`12.3` for €12.30).
+- `countryName(countryCode: string): string`: A country's English name from its ISO 3166-1 code, as providers' client records take it (`PT` → `Portugal`).
+
+### `@sharadox/invoice-web-library/provider-call`
+
+- `callProvider(work: () => Promise<Result>): Promise<Result>`: Runs a provider call, its failure answered as a refusal with the same identifier (`provider-unavailable`, `provider-refused`…), so an operation answers `{ refused }` as for any other.
+
+### `@sharadox/invoice-web-library/recorded-provider`
+
+- `createRecordedInvoicingProvider(): InvoicingProvider`: The provider of a company whose invoices are made elsewhere (Sage 50c, a desktop program no web platform can drive): it issues nothing and can do nothing (`capabilities` is empty).
+
+### `@sharadox/invoice-web-library/saft-export`
+
+- `exportSaft(properties: SaftPeriod, options: InvoiceOptions): Promise<SaftExport>`: The SAF-T (PT) file of a month, for the accountant, from the provider: `pending` while it is made (ask again), `ready` with its address, or `empty`.
+
+### `@sharadox/invoice-web-library/test-invoice-database`
+
+- `createTestInvoiceDatabase(properties?: { now?: () => number }): Promise<TestInvoiceDatabase>`: A Postgres in memory (PGlite) with the invoice tables migrated into `platform`, file-web-library's tables beside them (for the PDFs), the connection looking there first, a memory storage, and a stand-in for the account system's `account.application_account`: for this library's tests, and for any application's tests of invoices.
+- `type InvoiceFileDatabase = InvoiceDatabase & FileDatabase`: The invoice tables and file-web-library's, in one schema.
+- `interface TestInvoiceDatabase extends MemoryDatabase<InvoiceFileDatabase>`: A migrated invoice database in memory, with file-web-library's tables, a memory storage and a stand-in for the account system's actors.
+
+### `@sharadox/invoice-web-library/test-invoice-express`
+
+- `createTestInvoiceExpress(properties?: TestInvoiceExpressOptions): TestInvoiceExpress`: A stand-in for InvoiceXpress's API v3, for tests: a `fetch` answering the documented requests with the documented answers (bodies, wrappers, statuses: 201 drafts, `change-state`, partial payments with `Idempotency-Key`, the PDF and SAF-T's 202 then 200, `send`, 401, 404 and 422 errors), keeping its documents in memory, never calling the network.
+- `interface TestInvoiceExpressOptions`: How the stand-in behaves.
+- `interface TestInvoiceExpressDocument`: A document the stand-in keeps.
+- `interface TestInvoiceExpress`: The stand-in: its `fetch`, what it was asked, its documents, and a way to make it fail.
+
+### `@sharadox/invoice-web-library/test-invoice-options`
+
+- `createTestInvoiceOptions(memory: Pick<TestInvoiceDatabase, "files">, overrides?: Partial<InvoiceOptions>): InvoiceOptions & { events: InvoiceEvent[] }`: Invoice options for tests: euros with prices including tax in Lisbon, the memory provider, every client "Ana Silva", the test database's file storage, a clock at 2027-03-29 10:00 UTC, and the events kept in `events`; anything given replaces its default.
+
+### `@sharadox/invoice-web-library/test-moloni`
+
+- `createTestMoloni(properties?: TestMoloniOptions): TestMoloni`: A stand-in for Moloni's API v1, for tests: a `fetch` answering the documented requests with the documented answers (the `/grant/` tokens and their 400 errors, `customers/getByVat` and `insert`, each document class's `insert` and `getOne`, `documents/getPDFLink` and `documentCancel`, data errors as Moloni's `[code, description]` list), keeping its records in memory, never calling the network.
+- `interface TestMoloniOptions`: How the stand-in behaves.
+- `interface TestMoloniDocument`: A document the stand-in keeps.
+- `interface TestMoloni`: The stand-in: its `fetch`, a token store holding its current tokens, what it was asked and what it keeps.
