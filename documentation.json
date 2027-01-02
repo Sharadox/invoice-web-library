@@ -1,0 +1,3797 @@
+{
+  "name": "@sharadox/invoice-web-library",
+  "description": "Invoices for web applications: invoices, receipts and credit notes through a certified invoicing provider, or recorded from elsewhere, behind one provider interface.",
+  "homepage": "https://sharadox.com/en/documentation/invoice-web-library",
+  "install": "pnpm add @sharadox/invoice-web-library",
+  "guide": "Invoices for web applications: invoices, invoice-receipts, receipts and credit notes issued through a certified\ninvoicing provider, or recorded from elsewhere, behind one provider interface.\n\n- **Portugal's rules:** only certified software may issue invoices there, so this library never makes a legal\n  document itself. A provider does (InvoiceXpress, Moloni), or the company makes it in its own program (Sage 50c) and\n  records it here with its number, ATCUD and PDF.\n- **One interface, `InvoicingProvider`:** issuing an invoice, an invoice-receipt, a credit note and a receipt; the\n  PDF; email; cancel; the monthly SAF-T (PT) file. Each provider says which of these it can do (`capabilities`), and\n  the library refuses what it can't (`provider-unsupported`).\n- **Providers included:** InvoiceXpress (API v3), Moloni (API v1, OAuth2), `recorded` (documents made elsewhere) and\n  `memory` (tests, previews). Each is tested against its documented requests and answers, never the network.\n- **Never twice:** a document is planned (a draft row, in the application's transaction), then issued with its id as\n  the provider's idempotency key. A provider that fails leaves the draft with its failure, and the hourly\n  `retryDraftInvoices` issues it later; a retry finds the document made before instead of making another.\n- **The Database rules:** Postgres tables built with `@sharadox/database-web-library`'s helpers: UUIDv7 ids, the audit\n  columns, one table per type (`invoice_invoice`, `invoice_credit_note`…, exactly one), one table per origin\n  (`invoice_draft`, `invoice_invoice_express`, `invoice_moloni`, `invoice_recorded`…, exactly one), presence tables\n  (`invoice_canceled`, `invoice_sent`, `invoice_file`).\n- **Money** is `@sharadox/money-web-library`'s (integer minor units); **files** are `@sharadox/file-web-library`'s (the\n  PDFs, checked as uploads before they are stored).\n- **Agent-first:** every action is a declared operation (`createInvoiceOperations`) with zod schemas.\n- **Screens:** the invoices table and the \"record an invoice\" form, in English and Portuguese, made of\n  `@sharadox/interface-web-library`'s pieces.\n\n## Configuration\n\n`migrateInvoice(database, { schema, actorTable })` makes the tables (`platform` and `account.application_account` by\ndefault; give the same options every time, the migrations are checksummed). Every other function takes\n`InvoiceOptions`:\n\n| Option          | Meaning                                                                                                                            |\n| --------------- | ---------------------------------------------------------------------------------------------------------------------------------- |\n| `configuration` | `{ currency, pricesIncludeTax, timeZone }`: the company's currency (`EUR`), whether line prices include VAT, its time zone (dates) |\n| `provider`      | The `InvoicingProvider` the company issues through (below)                                                                         |\n| `readCustomer`  | `(partyId) => InvoiceCustomer`: the client's name, tax number, email and address, from the party library                           |\n| `files`         | file-web-library's `{ fileStorage, branch, area }`, where PDFs go (`<branch>/<area>/invoice/<id>.pdf`)                             |\n| `deliver`       | Optional: emails a document the provider can't (the application's own email with the PDF attached)                                 |\n| `onEvent`       | Optional: told `invoice-issued`, `invoice-failed`, `invoice-recorded`, `invoice-canceled`, `invoice-sent`                          |\n| `now`           | Optional clock, for tests                                                                                                          |\n\n### InvoiceXpress\n\n```ts\nconst provider = createInvoiceExpressProvider({ apiKey: process.env.INVOICE_EXPRESS_API_KEY! });\n```\n\n`apiKey` (the account's API key, sent as the `api_key` query parameter, as v3 requires; v3 needs no account name);\noptional `sequenceId` (a series), `itemName` (`Service`) and `unit` (`service`) for the items, `taxName(basisPoints)`\n(the account's tax names, `IVA23` by default), `taxExemptionCode` (for lines at 0%, `M07`…), `paymentMechanisms`\n(our payment methods to InvoiceXpress's codes; `INVOICE_EXPRESS_PAYMENT_MECHANISMS` by default: card `CC`,\nmultibanco `MB`, bank-transfer `TB`, cash `NU`, mb-way and credit `OU`).\n\n### Moloni\n\n```ts\n// Once, when the company connects Moloni (its OAuth2 sign-in):\nredirect(createMoloniAuthorizationAddress({ clientId, redirectUri }));\nconst tokens = await requestMoloniTokens({ clientId, clientSecret }, { code, redirectUri });\nawait tokenStore.write(tokens); // the application stores them, encrypted\n\nconst provider = createMoloniProvider({\n  clientId,\n  clientSecret,\n  tokens: tokenStore,\n  companyId: 5,\n  documentSetId: 1,\n  productId: 9,\n  taxIds: { 2300: 1, 1300: 2, 600: 3 },\n  exemptionReason: \"M07\",\n  paymentMethodIds: { card: 1, \"bank-transfer\": 2, multibanco: 3, \"mb-way\": 4, cash: 5 },\n  customer: { languageId: 1, maturityDateId: 1, paymentMethodId: 1 },\n});\n```\n\nThe access token lasts an hour and is refreshed (and written to `tokens`) a minute before it ends; the refresh token\nlasts 14 days, so a company that goes 14 days without an invoice signs in to Moloni again. Moloni's ids\n(`companyId`, `documentSetId`, the one generic `productId`, `taxIds` by rate in basis points, payment methods,\nlanguage, maturity date) are the company's, read once from its Moloni account. Its sandbox is Moloni's demo company,\nwhich Moloni opens for a developer on request.\n\n### Recorded and memory\n\n`createRecordedInvoicingProvider()` can do nothing (its capabilities are empty): with it, documents are made\nelsewhere and entered with `recordInvoice` (and the form). What the application plans (a paid payment's\ninvoice-receipt, say) is still planned, as a draft naming `recorded`, so recording the payment never depends on its\ndocument: the drafts are the To Invoice list (`listInvoices` with `states: [\"draft\"]`), each turned into the document\nmade elsewhere with `recordInvoice({ draftInvoiceId, … })`. Issuing it at once (`issueInvoice`, `invoice-issue`) is\nrefused as `provider-records-only`; `issueDraftInvoice` records a `provider-unsupported` failure (`invoice-failed`);\nthe hourly retry tries nothing. A company that sets up an issuing provider later has its queued drafts (but receipts)\nissued by it. `createMemoryInvoicingProvider({ capabilities?, pdfPending? })`\nkeeps its documents in memory (numbers `FT M/1`, ATCUD `MEMORY-1`), for tests and previews; `failNext(identifier)`\nmakes the next call fail.\n\n## Which provider\n\n| Step                     | InvoiceXpress v3                           | Moloni v1                                                    | Recorded              |\n| ------------------------ | ------------------------------------------ | ------------------------------------------------------------ | --------------------- |\n| Invoice, invoice-receipt | Yes                                        | Yes                                                          | Typed in              |\n| Credit note              | Yes, against its own or any number         | Only against its own, and only if it gives line ids (below)  | Typed in (by the API) |\n| Receipt of an invoice    | Yes (partial payments)                     | Yes                                                          | Typed in (by the API) |\n| Never twice on a retry   | Yes (`proprietary_uid`, `Idempotency-Key`) | Documents yes (`our_reference`); receipts not (no reference) | Not needed            |\n| ATCUD                    | Yes                                        | Not in its documented answers (`N/D`)                        | Typed in              |\n| PDF                      | Yes                                        | Yes (`getPDFLink`)                                           | Uploaded              |\n| Email to the client      | Yes                                        | No: the application's `deliver`                              | `deliver`             |\n| Cancel (same day)        | Yes                                        | Yes                                                          | Recorded as canceled  |\n| SAF-T (PT) month         | Yes                                        | No: exported in Moloni's own screens                         | From Sage             |\n| Credentials              | One API key                                | OAuth2: client id and secret, tokens refreshed and stored    | None                  |\n\n**InvoiceXpress covers more of the flow.** Moloni can't email or export SAF-T through its API, documents no ATCUD in\nits answers, and needs each credited line's `document_product_id` (not in its documented `getOne` answer: credit\nnotes are refused as `provider-unsupported` until its sandbox shows it), so its credit notes, ATCUD and the request\nformat (`application/x-www-form-urlencoded` with `json=true`, as documented) wait on a test in its sandbox.\n\n## Example\n\n```ts\nimport { issueInvoice } from \"@sharadox/invoice-web-library/invoice-issue\";\nimport { retryDraftInvoices } from \"@sharadox/invoice-web-library/invoice-retry\";\n\nconst invoice = await issueInvoice(\n  database,\n  {\n    kind: \"invoice-receipt\",\n    customerPartyId,\n    lines: [\n      {\n        description: \"Reupholstering an armchair\",\n        quantity: 1,\n        unitAmount: createMoney(12300, \"EUR\"),\n        taxRateBasisPoints: 2300,\n      },\n    ],\n  },\n  options,\n);\nif (invoice.state === \"draft\") notifyStaff(invoice.failures.at(-1)); // retried hourly\n\n// Inside a payment's transaction: plan it there, issue it after the commit.\nconst id = await inTransaction(database, async (transaction) => {\n  await recordPayment(transaction, payment);\n  return planInvoice(transaction, { kind: \"invoice-receipt\", customerPartyId, lines }, options);\n});\nawait issueDraftInvoice(database, id, options);\n\n// The hourly job:\nawait retryDraftInvoices(database, options);\n```\n\n## Tables\n\nAll in the schema given (`platform`), each with `id` (UUIDv7) and the audit columns.\n\n- `invoice`: `customer_party_id` (the party library's `party`, a plain id), `total_amount` and `tax_amount` (minor\n  units: the provider's figures once issued), `issued_on`.\n- Its type, exactly one: `invoice_invoice`, `invoice_invoice_receipt`, `invoice_receipt`, `invoice_credit_note`.\n- Its origin, exactly one: `invoice_draft` (`provider_identifier`: still to issue), `invoice_invoice_express`\n  (`external_id`, `number`, `atcud`, `permalink_token`), `invoice_moloni` and `invoice_memory` (`external_id`,\n  `number`, `atcud`), `invoice_recorded` (`number` unique, `atcud`).\n- `invoice_recorded_draft` (`number`, `atcud`): a presence table, the figures typed for a draft of a document made\n  elsewhere saved before its PDF (`saveInvoiceDraft`); recording it deletes the row.\n- `invoice_line`: `position`, `description`, `quantity` (3 decimals), `unit_amount`, `tax_rate_basis_points`.\n- `invoice_credit_note_of` (`credited_invoice_id`, `reason_text`) and `invoice_receipt_of` (`paid_invoice_id`,\n  `payment_method_identifier`): what a credit note credits and a receipt pays (`RESTRICT`: the invoice stays).\n- `invoice_file` (`file_id`, `RESTRICT`: the PDF's file is deleted first), `invoice_issue_failed`\n  (`message_identifier`, one per failed attempt), `invoice_canceled` (`reason_text`), `invoice_sent`.\n\n`INVOICE_OUTSIDE_REFERENCES` lists the references to other libraries' tables. Who acts is the transaction setting\n`<schema>.actor`, read by the audit trigger.\n\n## API\n\nEvery module is imported by its folder: `@sharadox/invoice-web-library/<folder>`; types from `<folder>/type`.\n\n### Documents\n\n- **`invoice-issue`** `issueInvoice(database, plan, options)` (plan, then issue; refused `provider-records-only`\n  when the provider can't issue) and `issueDraftInvoice(database, invoiceId, options)` (issue a planned draft; a\n  failure is recorded and the draft answered; a provider that issues takes over a draft planned under one that\n  couldn't, but a receipt).\n- **`invoice-plan`** `planInvoice(database, plan, options)` → id: checks and stores a draft (`InvoicePlan`: an\n  invoice or invoice-receipt with `customerPartyId` and `lines`, a credit note with `creditedInvoiceId`, `lines` and\n  `reason`, a receipt with `paidInvoiceId`, `amount` and `paymentMethod`; `issuedOn` today by default). With a\n  provider that can't issue (`recorded`) the draft names it and waits for the document made elsewhere.\n- **`invoice-retry`** `retryDraftInvoices(database, options, { limit? })` → `{ issued, failed }` (nothing tried when\n  the provider can't issue).\n- **`invoice-record`** `recordInvoice(database, recording, options)`: a document made elsewhere (`InvoiceRecording`:\n  `InvoiceNewRecording` with its kind, client or source, and lines; or `InvoiceDraftRecording`, `{ draftInvoiceId,\nnumber, atcud, issuedOn, total, tax, fileId }`, which turns a queued draft into it, keeping its kind, client and\n  lines; a draft saved before its PDF is recorded the same way).\n- **`invoice-draft-save`** `saveInvoiceDraft(database, draft, options)`: a draft of a document made elsewhere, saved\n  before its PDF (`InvoiceDraftSave`: `{ kind: \"invoice\" | \"invoice-receipt\", customerPartyId, number, atcud,\nissuedOn, total, tax }`, or `{ draftInvoiceId, …figures }` for new figures of a draft there is). It stays a draft of\n  the `recorded` provider (To Invoice; never issued by a provider set up later), its typed number and ATCUD in the\n  document's `recordedDraft`, until `recordInvoice({ draftInvoiceId, …figures, fileId })`. The figures are checked\n  by **`invoice-figure-check`** `checkInvoiceFigures(figures, currency)`, as `recordInvoice` checks them.\n- **`invoice-cancel`** `cancelInvoice(database, { invoiceId, reason }, options)`.\n- **`invoice-send`** `sendInvoice(database, { invoiceId, to, subject?, body? }, options)`.\n- **`invoice-pdf-read`** `readInvoicePdf(database, invoiceId, options)` → `{ fileId }`; **`invoice-pdf-store`**\n  `storeInvoicePdf(server, invoiceId, bytes)`.\n- **`saft-export`** `exportSaft({ year, month }, options)` → `pending`, `ready` with `url`, or `empty`.\n- **`invoice-read`** `readInvoice(database, id, currency)` → `Invoice | null`; **`invoice-list`**\n  `listInvoices(database, { customerPartyId?, kinds?, states?, from?, to?, search?, cursor?, limit? }, currency)` →\n  `Page<InvoiceSummary>`; **`invoice-select`** the query both use.\n- **`invoice`** `INVOICE_KINDS`, `INVOICE_STATES` (`draft`, `issued`, `sent`, `canceled`), `INVOICE_ORIGINS`, the\n  limits, and the types `Invoice`, `InvoiceSummary`, `InvoiceLine`, `InvoiceCustomer`, `InvoiceConfiguration`.\n- **`invoice-refusal`** `InvoiceRefusal` (`reason`: see its type) and `isInvoiceRefusal`.\n- Helpers: `invoice-line-check`, `invoice-today`, `provider-amount`, `provider-call`, `conflict-refuse`.\n\n### Providers\n\n- **`invoicing-provider`** (type only) `InvoicingProvider`, `InvoicingCapability`, `ProviderDocument`,\n  `ProviderCreditNote`, `ProviderReceipt`, `IssuedDocument`, `ProviderReference`, `ProviderEmail`, `SaftPeriod`,\n  `SaftExport`; **`invoicing-provider-error`** `InvoicingProviderError` (`provider-unavailable`,\n  `provider-authentication`, `provider-refused`, `provider-missing`, `provider-conflict`, `provider-unsupported`).\n- **`invoice-express-provider`** `createInvoiceExpressProvider(options)`, `INVOICE_EXPRESS_ADDRESS`,\n  `INVOICE_EXPRESS_PAYMENT_MECHANISMS`.\n- **`moloni-provider`** `createMoloniProvider(options)`; **`moloni-grant`** `MOLONI_ADDRESS`,\n  `createMoloniAuthorizationAddress`, `requestMoloniTokens` (types `MoloniTokens`, `MoloniTokenStore`).\n- **`recorded-provider`** `createRecordedInvoicingProvider()`; **`memory-provider`** `createMemoryInvoicingProvider`.\n\n### Database and tests\n\n- **`invoice-migrate`** `migrateInvoice(database, options?)`; **`invoice-migration`** `createInvoiceMigrations`,\n  `INVOICE_MIGRATION_TABLE`, `INVOICE_TABLES`, `INVOICE_ISSUED_TABLES`, `INVOICE_OUTSIDE_REFERENCES`;\n  **`invoice-database`** (type) `InvoiceDatabase`.\n- **`test-invoice-database`** `createTestInvoiceDatabase()`: Postgres in memory with the tables, file-web-library's,\n  a memory file storage and `createActor`. **`test-invoice-options`** `createTestInvoiceOptions(memory, overrides?)`.\n- **`test-invoice-express`** `createTestInvoiceExpress()` and **`test-moloni`** `createTestMoloni()`: stand-ins for\n  the two APIs (a `fetch` answering the documented requests), with `requests`, `documents` and `failNext`.\n\n### Operations (agent-first)\n\n**`invoice-operation`** `createInvoiceOperations(options)` → `{ \"invoice-list\", \"invoice-read\", \"invoice-issue\",\n\"invoice-credit\", \"invoice-record\", \"invoice-draft-save\", \"invoice-cancel\", \"invoice-pdf-read\", \"invoice-send\", \"invoice-saft-export\" }`,\neach `{ name, way, description, input, output, run(database, input) }`. The application serves each at\n`/api/<object>/<verb>`, checks the Action it chooses in the operation's `way`, parses the input, and answers an\n`InvoiceRefusal` as `{ \"refused\": reason }`.\n\n### Screens\n\n- **`invoice-table`** `InvoiceTable({ locale, invoices, readInvoicePage, invoiceHref, customerName?, caption?, addAction? })`.\n- **`invoice-record-form`** `InvoiceRecordForm({ locale, customerPartyId, currency, today, onRecord, onDraftSave?, draft?, createUpload, completeUpload, send?, kind?, title? })`:\n  Record waits for the PDF, whose name shows once stored (\"Chosen PDF: FR 14.pdf\"); the fields and buttons wrap to\n  the form's width (one column in a phone's dialog); Save Draft (with `onDraftSave`) saves the figures without it and keeps them shown;\n  `draft` fills the form with a saved draft's figures; `kind` (a draft's own kind) hides Type and names the button\n  (\"Record Credit Note\", \"Registar Nota de Crédito\").\n- **`invoice-words`** `INVOICE_WORDS`, `say(text, locale)`, `explainInvoiceRefusal(refusal, locale)`.\n\n## Adding a provider\n\n1. **A module** `source/<name>-provider/` with `create<Name>Provider(options)` returning an `InvoicingProvider`:\n   its `identifier` (kebab case, the origin's name), its `capabilities`, and every method (an unsupported one throws\n   `InvoicingProviderError(\"provider-unsupported\")`). Issue each document with the `invoiceId` as the provider's\n   idempotency key or reference, so a retry finds it; answer `IssuedDocument` with the provider's own number (with\n   its AT code, `FT 2027/14`), ATCUD and totals; map failures to `InvoicingProviderError` identifiers (unreachable\n   `provider-unavailable`, keys `provider-authentication`, refusals `provider-refused`…). Amounts cross with\n   `readProviderAmount` and `writeProviderAmount`.\n2. **A stand-in** `source/test-<name>/`, a `fetch` answering the provider's documented requests, and tests of the\n   provider against it (never the network), to 100% coverage.\n3. **A migration** (a new numbered one, never an edit): its origin table `invoice_<name>` (`invoice_id` unique,\n   `external_id` unique, `number`, `atcud`, and what else it gives), and the `invoice_origin` exactly-one check made\n   again with the new table in its list (database-web-library's `createTypeCheck`).\n4. **The names:** the identifier in `INVOICE_ORIGINS`, its table in `INVOICE_ISSUED_TABLES` and `INVOICE_TABLES`,\n   and its columns in `invoice-select`'s joins (the number, ATCUD and external id coalesce over every origin).\n5. **The README's table** of what it can do, and a changelog entry.",
+  "modules": [
+    {
+      "name": "conflict-refuse",
+      "summary": "",
+      "exports": [
+        {
+          "name": "refuseConflict",
+          "kind": "function",
+          "import": "@sharadox/invoice-web-library/conflict-refuse",
+          "signatures": ["refuseConflict(work: () => Promise<Result>, reason: InvoiceRefusalReason): Promise<Result>"],
+          "summary": "Runs a write whose unique violation (23505) means a refusal (`number-taken`, `file-in-use`); any other error is\nthrown as it is.",
+          "examples": [
+            "await refuseConflict(() => transaction.insertInto(\"invoice_recorded\").values(row).execute(), \"number-taken\");"
+          ],
+          "members": [],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "invoice",
+      "summary": "",
+      "exports": [
+        {
+          "name": "INVOICE_KINDS",
+          "kind": "constant",
+          "import": "@sharadox/invoice-web-library/invoice",
+          "signatures": ["INVOICE_KINDS: readonly [\"invoice\", \"invoice-receipt\", \"receipt\", \"credit-note\"]"],
+          "summary": "The document types, in the order screens list them.",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "INVOICE_STATES",
+          "kind": "constant",
+          "import": "@sharadox/invoice-web-library/invoice",
+          "signatures": ["INVOICE_STATES: readonly [\"draft\", \"issued\", \"sent\", \"canceled\"]"],
+          "summary": "The states of a document (see `InvoiceState`).",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "INVOICE_ORIGINS",
+          "kind": "constant",
+          "import": "@sharadox/invoice-web-library/invoice",
+          "signatures": [
+            "INVOICE_ORIGINS: readonly [\"draft\", \"invoice-express\", \"moloni\", \"memory\", \"recorded\"]"
+          ],
+          "summary": "Where a document comes from (see `InvoiceOrigin`).",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "INVOICE_DESCRIPTION_MAXIMUM_LENGTH",
+          "kind": "constant",
+          "import": "@sharadox/invoice-web-library/invoice",
+          "signatures": ["INVOICE_DESCRIPTION_MAXIMUM_LENGTH: 200"],
+          "summary": "The longest line description, the providers' limit (InvoiceXpress takes 200 characters).",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "INVOICE_LINE_MAXIMUM",
+          "kind": "constant",
+          "import": "@sharadox/invoice-web-library/invoice",
+          "signatures": ["INVOICE_LINE_MAXIMUM: 500"],
+          "summary": "The most lines a document takes.",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "INVOICE_NUMBER_MAXIMUM_LENGTH",
+          "kind": "constant",
+          "import": "@sharadox/invoice-web-library/invoice",
+          "signatures": ["INVOICE_NUMBER_MAXIMUM_LENGTH: 60"],
+          "summary": "The longest number or ATCUD typed in for a document made elsewhere.",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "INVOICE_REASON_MAXIMUM_LENGTH",
+          "kind": "constant",
+          "import": "@sharadox/invoice-web-library/invoice",
+          "signatures": ["INVOICE_REASON_MAXIMUM_LENGTH: 2000"],
+          "summary": "The longest reason for a cancellation or a credit note.",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "InvoiceKind",
+          "kind": "type",
+          "import": "@sharadox/invoice-web-library/invoice/type",
+          "signatures": ["type InvoiceKind = typeof INVOICE_KINDS[number]"],
+          "summary": "A document's type: an invoice (fatura), an invoice-receipt (fatura-recibo), a receipt (recibo) or a credit note (nota de crédito).",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "InvoiceState",
+          "kind": "type",
+          "import": "@sharadox/invoice-web-library/invoice/type",
+          "signatures": ["type InvoiceState = typeof INVOICE_STATES[number]"],
+          "summary": "Where a document is in its life: `draft` (planned, not yet final at the provider: it may have failed and waits for\nthe hourly retry), `issued` (final, with its number and ATCUD), `sent` (emailed to the client), `canceled`\n(annulled).",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "InvoiceOrigin",
+          "kind": "type",
+          "import": "@sharadox/invoice-web-library/invoice/type",
+          "signatures": ["type InvoiceOrigin = typeof INVOICE_ORIGINS[number]"],
+          "summary": "Who made the document final: an invoicing provider (`invoice-express`, `moloni`, `memory`), someone typing in a document made elsewhere (`recorded`), or no one yet (`draft`).",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "InvoiceCreditState",
+          "kind": "type",
+          "import": "@sharadox/invoice-web-library/invoice/type",
+          "signatures": ["type InvoiceCreditState = \"none\" | \"partial\" | \"full\""],
+          "summary": "How much of an invoice credit notes have taken back: nothing, part, or all of it.",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "InvoiceLineInput",
+          "kind": "interface",
+          "import": "@sharadox/invoice-web-library/invoice/type",
+          "signatures": ["interface InvoiceLineInput"],
+          "summary": "One line as given: what was sold, how many (a decimal string or number, up to 3 decimals), the price of one and its tax rate.",
+          "examples": [],
+          "members": [
+            {
+              "name": "description",
+              "type": "string",
+              "optional": false,
+              "summary": "What was sold, 1–200 characters (the providers' limit).",
+              "default": ""
+            },
+            {
+              "name": "quantity",
+              "type": "string | number",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "unitAmount",
+              "type": "Money",
+              "optional": false,
+              "summary": "The price of one, with tax when the company's prices include it, without it otherwise.",
+              "default": ""
+            },
+            {
+              "name": "taxRateBasisPoints",
+              "type": "number",
+              "optional": false,
+              "summary": "The tax rate in basis points (23% is 2300).",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "InvoiceLine",
+          "kind": "interface",
+          "import": "@sharadox/invoice-web-library/invoice/type",
+          "signatures": ["interface InvoiceLine"],
+          "summary": "One line as stored: what was sent to the provider.",
+          "examples": [],
+          "members": [
+            {
+              "name": "position",
+              "type": "number",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "description",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "quantity",
+              "type": "string",
+              "optional": false,
+              "summary": "The quantity as an exact decimal string (`\"2.500\"`).",
+              "default": ""
+            },
+            {
+              "name": "unitAmount",
+              "type": "Money",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "taxRateBasisPoints",
+              "type": "number",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "InvoiceIssueFailure",
+          "kind": "interface",
+          "import": "@sharadox/invoice-web-library/invoice/type",
+          "signatures": ["interface InvoiceIssueFailure"],
+          "summary": "A failed attempt to issue a draft: why (a message identifier the screens translate) and when.",
+          "examples": [],
+          "members": [
+            {
+              "name": "messageIdentifier",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "at",
+              "type": "Date",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "Invoice",
+          "kind": "interface",
+          "import": "@sharadox/invoice-web-library/invoice/type",
+          "signatures": ["interface Invoice"],
+          "summary": "One document with everything known about it.",
+          "examples": [],
+          "members": [
+            {
+              "name": "id",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "kind",
+              "type": "\"invoice\" | \"invoice-receipt\" | \"receipt\" | \"credit-note\"",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "state",
+              "type": "\"draft\" | \"issued\" | \"sent\" | \"canceled\"",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "origin",
+              "type": "\"draft\" | \"invoice-express\" | \"moloni\" | \"memory\" | \"recorded\"",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "providerIdentifier",
+              "type": "string",
+              "optional": false,
+              "summary": "The provider that issues it while it is a draft, or that issued it (`recorded` for documents made elsewhere).",
+              "default": ""
+            },
+            {
+              "name": "customerPartyId",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "total",
+              "type": "Money",
+              "optional": false,
+              "summary": "The total the client pays (or gets back, for a credit note), with tax.",
+              "default": ""
+            },
+            {
+              "name": "tax",
+              "type": "Money",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "issuedOn",
+              "type": "string",
+              "optional": false,
+              "summary": "The document's date (`2027-03-29`).",
+              "default": ""
+            },
+            {
+              "name": "number",
+              "type": "string | null",
+              "optional": false,
+              "summary": "The legal number (`FR 2027/14`), once final.",
+              "default": ""
+            },
+            {
+              "name": "atcud",
+              "type": "string | null",
+              "optional": false,
+              "summary": "The ATCUD (`JJ37GTBF-14`, or `N/D` where the provider gives none), once final.",
+              "default": ""
+            },
+            {
+              "name": "externalId",
+              "type": "string | null",
+              "optional": false,
+              "summary": "The provider's own id of the document, once issued by one.",
+              "default": ""
+            },
+            {
+              "name": "permalinkToken",
+              "type": "string | null",
+              "optional": false,
+              "summary": "InvoiceXpress's public token of the document (its permalink), when it issued it.",
+              "default": ""
+            },
+            {
+              "name": "fileId",
+              "type": "string | null",
+              "optional": false,
+              "summary": "The PDF's file (file-web-library), once stored.",
+              "default": ""
+            },
+            {
+              "name": "recordedDraft",
+              "type": "{ number: string; atcud: string } | null",
+              "optional": false,
+              "summary": "For a draft of a document made elsewhere saved before its PDF (`saveInvoiceDraft`): its number and ATCUD as\nprinted, until it is recorded.",
+              "default": ""
+            },
+            {
+              "name": "lines",
+              "type": "InvoiceLine[]",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "creditedInvoiceId",
+              "type": "string | null",
+              "optional": false,
+              "summary": "For a credit note: the invoice it credits.",
+              "default": ""
+            },
+            {
+              "name": "paidInvoiceId",
+              "type": "string | null",
+              "optional": false,
+              "summary": "For a receipt: the invoice it is the receipt of.",
+              "default": ""
+            },
+            {
+              "name": "credited",
+              "type": "Money",
+              "optional": false,
+              "summary": "For an invoice or invoice-receipt: what its credit notes (not canceled) took back.",
+              "default": ""
+            },
+            {
+              "name": "creditState",
+              "type": "InvoiceCreditState",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "failures",
+              "type": "InvoiceIssueFailure[]",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "canceledReason",
+              "type": "string | null",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "createdAt",
+              "type": "Date",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "InvoiceSummary",
+          "kind": "type",
+          "import": "@sharadox/invoice-web-library/invoice/type",
+          "signatures": ["type InvoiceSummary = Omit<Invoice, \"lines\" | \"failures\">"],
+          "summary": "One document as lists show it.",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "InvoiceCustomer",
+          "kind": "interface",
+          "import": "@sharadox/invoice-web-library/invoice/type",
+          "signatures": ["interface InvoiceCustomer"],
+          "summary": "The client a provider issues a document to, read from the application's Party when the document is issued.",
+          "examples": [],
+          "members": [
+            {
+              "name": "code",
+              "type": "string",
+              "optional": false,
+              "summary": "The Party's id: providers that keep their own clients find this one again by it.",
+              "default": ""
+            },
+            {
+              "name": "name",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "taxNumber",
+              "type": "{ countryCode: string; value: string }",
+              "optional": true,
+              "summary": "The tax number, when the client gave one (none: \"Consumidor Final\").",
+              "default": ""
+            },
+            {
+              "name": "email",
+              "type": "string",
+              "optional": true,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "address",
+              "type": "{ line1: string; line2?: string; postalCode: string; locality: string; countryCode: string }",
+              "optional": true,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "InvoiceConfiguration",
+          "kind": "interface",
+          "import": "@sharadox/invoice-web-library/invoice/type",
+          "signatures": ["interface InvoiceConfiguration"],
+          "summary": "The company's invoicing settings.",
+          "examples": [],
+          "members": [
+            {
+              "name": "currency",
+              "type": "string",
+              "optional": false,
+              "summary": "The company's currency (ISO 4217, `EUR`).",
+              "default": ""
+            },
+            {
+              "name": "pricesIncludeTax",
+              "type": "boolean",
+              "optional": false,
+              "summary": "Whether the prices typed include tax (what the client pays) or not.",
+              "default": ""
+            },
+            {
+              "name": "timeZone",
+              "type": "string",
+              "optional": false,
+              "summary": "The company's time zone, for today's date (`Europe/Lisbon`).",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "invoice-cancel",
+      "summary": "",
+      "exports": [
+        {
+          "name": "cancelInvoice",
+          "kind": "function",
+          "import": "@sharadox/invoice-web-library/invoice-cancel",
+          "signatures": [
+            "cancelInvoice(database: Kysely<InvoiceDatabase>, properties: { invoiceId: string; reason: string }, options: InvoiceOptions): Promise<Invoice>"
+          ],
+          "summary": "Cancels (annuls) a document, with why. A draft is canceled here alone (it was never final, and stops being\nretried). An issued document is canceled at its provider first, only on the day it is dated (in the company's time\nzone: later, credit it instead) and only when no credit note or receipt (not canceled) depends on it; a document\nmade elsewhere was canceled there, and is recorded as canceled here on any day. `invoice-canceled` follows.\nRefusals: `invoice-missing`, `invoice-canceled`, `reason-invalid`, `invoice-in-use`, `cancel-too-late`,\n`provider-other`, `provider-unsupported`.",
+          "examples": [
+            "await cancelInvoice(database, { invoiceId, reason: \"Issued to the wrong client.\" }, options);"
+          ],
+          "members": [],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "invoice-database",
+      "summary": "",
+      "exports": [
+        {
+          "name": "AuditColumns",
+          "kind": "interface",
+          "import": "@sharadox/invoice-web-library/invoice-database/type",
+          "signatures": ["interface AuditColumns"],
+          "summary": "The four audit columns every table has, kept by the audit trigger.",
+          "examples": [],
+          "members": [
+            {
+              "name": "created_at",
+              "type": "ColumnType<Date, string | Date | undefined, never>",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "created_by",
+              "type": "ColumnType<string | null, string | null | undefined, never>",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "last_updated_at",
+              "type": "ColumnType<Date | null, never, never>",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "last_updated_by",
+              "type": "ColumnType<string | null, never, never>",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "Row",
+          "kind": "interface",
+          "import": "@sharadox/invoice-web-library/invoice-database/type",
+          "signatures": ["interface Row extends AuditColumns"],
+          "summary": "A row's own id: a UUIDv7 the database makes unless given.",
+          "examples": [],
+          "members": [
+            {
+              "name": "id",
+              "type": "Generated<string>",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "InvoiceMark",
+          "kind": "interface",
+          "import": "@sharadox/invoice-web-library/invoice-database/type",
+          "signatures": ["interface InvoiceMark extends Row"],
+          "summary": "A table holding nothing but the document it marks (a type or a fact).",
+          "examples": [],
+          "members": [
+            {
+              "name": "invoice_id",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "InvoiceTable",
+          "kind": "interface",
+          "import": "@sharadox/invoice-web-library/invoice-database/type",
+          "signatures": ["interface InvoiceTable extends Row"],
+          "summary": "A row's own id: a UUIDv7 the database makes unless given.",
+          "examples": [],
+          "members": [
+            {
+              "name": "customer_party_id",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "total_amount",
+              "type": "Amount",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "tax_amount",
+              "type": "Amount",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "issued_on",
+              "type": "ColumnType<string, string, string>",
+              "optional": false,
+              "summary": "A date (`2027-03-29`), read back as text.",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "InvoiceCreditNoteOfTable",
+          "kind": "interface",
+          "import": "@sharadox/invoice-web-library/invoice-database/type",
+          "signatures": ["interface InvoiceCreditNoteOfTable extends InvoiceMark"],
+          "summary": "A table holding nothing but the document it marks (a type or a fact).",
+          "examples": [],
+          "members": [
+            {
+              "name": "credited_invoice_id",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "reason_text",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "InvoiceReceiptOfTable",
+          "kind": "interface",
+          "import": "@sharadox/invoice-web-library/invoice-database/type",
+          "signatures": ["interface InvoiceReceiptOfTable extends InvoiceMark"],
+          "summary": "A table holding nothing but the document it marks (a type or a fact).",
+          "examples": [],
+          "members": [
+            {
+              "name": "paid_invoice_id",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "payment_method_identifier",
+              "type": "string",
+              "optional": false,
+              "summary": "How it was paid, as payment-web-library names it (`card`, `bank-transfer`…).",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "InvoiceLineTable",
+          "kind": "interface",
+          "import": "@sharadox/invoice-web-library/invoice-database/type",
+          "signatures": ["interface InvoiceLineTable extends InvoiceMark"],
+          "summary": "A table holding nothing but the document it marks (a type or a fact).",
+          "examples": [],
+          "members": [
+            {
+              "name": "position",
+              "type": "number",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "description",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "quantity",
+              "type": "ColumnType<string, string, string>",
+              "optional": false,
+              "summary": "numeric(12,3), read back as text (`\"2.500\"`).",
+              "default": ""
+            },
+            {
+              "name": "unit_amount",
+              "type": "Amount",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "tax_rate_basis_points",
+              "type": "number",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "InvoiceDraftTable",
+          "kind": "interface",
+          "import": "@sharadox/invoice-web-library/invoice-database/type",
+          "signatures": ["interface InvoiceDraftTable extends InvoiceMark"],
+          "summary": "A table holding nothing but the document it marks (a type or a fact).",
+          "examples": [],
+          "members": [
+            {
+              "name": "provider_identifier",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "InvoiceIssuedTable",
+          "kind": "interface",
+          "import": "@sharadox/invoice-web-library/invoice-database/type",
+          "signatures": ["interface InvoiceIssuedTable extends InvoiceMark"],
+          "summary": "A table holding nothing but the document it marks (a type or a fact).",
+          "examples": [],
+          "members": [
+            {
+              "name": "external_id",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "number",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "atcud",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "InvoiceInvoiceExpressTable",
+          "kind": "interface",
+          "import": "@sharadox/invoice-web-library/invoice-database/type",
+          "signatures": ["interface InvoiceInvoiceExpressTable extends InvoiceIssuedTable"],
+          "summary": "A table holding nothing but the document it marks (a type or a fact).",
+          "examples": [],
+          "members": [
+            {
+              "name": "permalink_token",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "InvoiceRecordedTable",
+          "kind": "interface",
+          "import": "@sharadox/invoice-web-library/invoice-database/type",
+          "signatures": ["interface InvoiceRecordedTable extends InvoiceMark"],
+          "summary": "A table holding nothing but the document it marks (a type or a fact).",
+          "examples": [],
+          "members": [
+            {
+              "name": "number",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "atcud",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "InvoiceRecordedDraftTable",
+          "kind": "type",
+          "import": "@sharadox/invoice-web-library/invoice-database/type",
+          "signatures": ["type InvoiceRecordedDraftTable = InvoiceRecordedTable"],
+          "summary": "A draft of a document made elsewhere, saved before its PDF: its number and ATCUD as printed.",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "InvoiceFileTable",
+          "kind": "interface",
+          "import": "@sharadox/invoice-web-library/invoice-database/type",
+          "signatures": ["interface InvoiceFileTable extends InvoiceMark"],
+          "summary": "A table holding nothing but the document it marks (a type or a fact).",
+          "examples": [],
+          "members": [
+            {
+              "name": "file_id",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "InvoiceIssueFailedTable",
+          "kind": "interface",
+          "import": "@sharadox/invoice-web-library/invoice-database/type",
+          "signatures": ["interface InvoiceIssueFailedTable extends InvoiceMark"],
+          "summary": "A table holding nothing but the document it marks (a type or a fact).",
+          "examples": [],
+          "members": [
+            {
+              "name": "message_identifier",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "InvoiceCanceledTable",
+          "kind": "interface",
+          "import": "@sharadox/invoice-web-library/invoice-database/type",
+          "signatures": ["interface InvoiceCanceledTable extends InvoiceMark"],
+          "summary": "A table holding nothing but the document it marks (a type or a fact).",
+          "examples": [],
+          "members": [
+            {
+              "name": "reason_text",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "InvoiceDatabase",
+          "kind": "interface",
+          "import": "@sharadox/invoice-web-library/invoice-database/type",
+          "signatures": ["interface InvoiceDatabase"],
+          "summary": "The invoice tables, in the schema their migrations were applied to.",
+          "examples": [],
+          "members": [
+            {
+              "name": "invoice",
+              "type": "InvoiceTable",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "invoice_invoice",
+              "type": "InvoiceMark",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "invoice_invoice_receipt",
+              "type": "InvoiceMark",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "invoice_receipt",
+              "type": "InvoiceMark",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "invoice_credit_note",
+              "type": "InvoiceMark",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "invoice_credit_note_of",
+              "type": "InvoiceCreditNoteOfTable",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "invoice_receipt_of",
+              "type": "InvoiceReceiptOfTable",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "invoice_line",
+              "type": "InvoiceLineTable",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "invoice_draft",
+              "type": "InvoiceDraftTable",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "invoice_invoice_express",
+              "type": "InvoiceInvoiceExpressTable",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "invoice_moloni",
+              "type": "InvoiceIssuedTable",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "invoice_memory",
+              "type": "InvoiceIssuedTable",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "invoice_recorded",
+              "type": "InvoiceRecordedTable",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "invoice_recorded_draft",
+              "type": "InvoiceRecordedTable",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "invoice_file",
+              "type": "InvoiceFileTable",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "invoice_issue_failed",
+              "type": "InvoiceIssueFailedTable",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "invoice_canceled",
+              "type": "InvoiceCanceledTable",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "invoice_sent",
+              "type": "InvoiceMark",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "invoice-draft-save",
+      "summary": "",
+      "exports": [
+        {
+          "name": "saveInvoiceDraft",
+          "kind": "function",
+          "import": "@sharadox/invoice-web-library/invoice-draft-save",
+          "signatures": [
+            "saveInvoiceDraft(database: Kysely<InvoiceDatabase>, draft: InvoiceDraftSave, properties: Pick<InvoiceOptions, \"configuration\">): Promise<Invoice>"
+          ],
+          "summary": "Saves a draft of a document made elsewhere (Sage 50c) before its PDF is there: its figures as printed (number and\nATCUD, date, total, tax, checked as `recordInvoice` checks them) in `invoice_recorded_draft`, the document staying a\ndraft of the `recorded` provider (listed To Invoice, never issued by a provider set up later). Recording it needs\nthe PDF: `recordInvoice` with `draftInvoiceId` and `fileId` makes it final. With `draftInvoiceId` it writes new\nfigures for a draft there is (one saved before, or one queued To Invoice, whose kind, client and lines stay).\nRefusals: `number-invalid`, `atcud-invalid`, `date-invalid`, `amount-invalid`, `invoice-missing`,\n`invoice-canceled`, `invoice-not-draft`.",
+          "examples": [
+            "const draft = await saveInvoiceDraft(database, { kind: \"invoice-receipt\", customerPartyId, number: \"FR 2027/14\",\n  atcud: \"JJ37GTBF-14\", issuedOn: \"2027-03-29\", total, tax }, options);\nawait recordInvoice(database, { draftInvoiceId: draft.id, ...figures, fileId }, options);"
+          ],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "InvoiceNewDraftSave",
+          "kind": "interface",
+          "import": "@sharadox/invoice-web-library/invoice-draft-save/type",
+          "signatures": ["interface InvoiceNewDraftSave extends InvoiceDraftFigures"],
+          "summary": "A new draft of a document made elsewhere (Sage 50c), typed in before its PDF: its type, its client and its figures.",
+          "examples": [],
+          "members": [
+            {
+              "name": "draftInvoiceId",
+              "type": "undefined",
+              "optional": true,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "kind",
+              "type": "\"invoice\" | \"invoice-receipt\"",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "customerPartyId",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "InvoiceDraftUpdate",
+          "kind": "interface",
+          "import": "@sharadox/invoice-web-library/invoice-draft-save/type",
+          "signatures": ["interface InvoiceDraftUpdate extends InvoiceDraftFigures"],
+          "summary": "New figures for a draft: one saved before (`InvoiceNewDraftSave`) or one queued To Invoice.",
+          "examples": [],
+          "members": [
+            {
+              "name": "draftInvoiceId",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "InvoiceDraftSave",
+          "kind": "type",
+          "import": "@sharadox/invoice-web-library/invoice-draft-save/type",
+          "signatures": ["type InvoiceDraftSave = InvoiceNewDraftSave | InvoiceDraftUpdate"],
+          "summary": "A draft of a document made elsewhere to save: a new one, or new figures for one there is.",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "invoice-express-provider",
+      "summary": "",
+      "exports": [
+        {
+          "name": "INVOICE_EXPRESS_ADDRESS",
+          "kind": "constant",
+          "import": "@sharadox/invoice-web-library/invoice-express-provider",
+          "signatures": ["INVOICE_EXPRESS_ADDRESS: \"https://api-v3.app.invoicexpress.com\""],
+          "summary": "InvoiceXpress's API v3 address.",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "INVOICE_EXPRESS_PAYMENT_MECHANISMS",
+          "kind": "constant",
+          "import": "@sharadox/invoice-web-library/invoice-express-provider",
+          "signatures": ["INVOICE_EXPRESS_PAYMENT_MECHANISMS: Readonly<Record<string, string>>"],
+          "summary": "Payment methods as SAF-T payment mechanisms (`CC` card, `MB` Multibanco, `TB` transfer, `NU` cash, `OU` other): MB\nWAY and credit on a referrer's account are `OU` until the accountant says otherwise.",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "createInvoiceExpressProvider",
+          "kind": "function",
+          "import": "@sharadox/invoice-web-library/invoice-express-provider",
+          "signatures": ["createInvoiceExpressProvider(properties: InvoiceExpressOptions): InvoicingProvider"],
+          "summary": "The InvoiceXpress provider (API v3, a certified Portuguese invoicing service): every document is created as a draft\nwith the library's invoice id as `proprietary_uid` (a repeat returns the same document, so a retry never issues\ntwice), then finalized with `change-state`; receipts are partial payments of an invoice (with the id as\n`Idempotency-Key`); PDFs, emails, cancellations and the monthly SAF-T export are the API's own. Prices are sent as\ntyped (`prices_include_tax` when they include tax), and the totals kept are the ones InvoiceXpress computed.",
+          "examples": [
+            "const provider = createInvoiceExpressProvider({ apiKey: process.env.INVOICE_EXPRESS_API_KEY! });"
+          ],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "InvoiceExpressOptions",
+          "kind": "interface",
+          "import": "@sharadox/invoice-web-library/invoice-express-provider/type",
+          "signatures": ["interface InvoiceExpressOptions"],
+          "summary": "How an InvoiceXpress account issues documents.",
+          "examples": [],
+          "members": [
+            {
+              "name": "apiKey",
+              "type": "string",
+              "optional": false,
+              "summary": "The account user's API key (`INVOICE_EXPRESS_API_KEY`). InvoiceXpress takes it only in the address; it is never logged.",
+              "default": ""
+            },
+            {
+              "name": "baseUrl",
+              "type": "string",
+              "optional": true,
+              "summary": "The API's address; `https://api-v3.app.invoicexpress.com` by default.",
+              "default": ""
+            },
+            {
+              "name": "fetch",
+              "type": "{ (input: RequestInfo | URL, init?: RequestInit): Promise<Response>; (input: string | Request | URL, init?: RequestInit): Promise<Response> }",
+              "optional": true,
+              "summary": "Requests go through this (tests give `createTestInvoiceExpress().fetch`); the global `fetch` by default.",
+              "default": ""
+            },
+            {
+              "name": "sequenceId",
+              "type": "number",
+              "optional": true,
+              "summary": "The series (sequence) to issue in; the account's default when left out.",
+              "default": ""
+            },
+            {
+              "name": "itemName",
+              "type": "string",
+              "optional": true,
+              "summary": "The item name every line is issued under (InvoiceXpress keeps items by name, 60 characters at most); `Service` by default.",
+              "default": ""
+            },
+            {
+              "name": "unit",
+              "type": "string",
+              "optional": true,
+              "summary": "The unit of every line (one of InvoiceXpress's units); `service` by default.",
+              "default": ""
+            },
+            {
+              "name": "taxName",
+              "type": "(basisPoints: number) => string",
+              "optional": true,
+              "summary": "The account's tax named for a rate in basis points; `IVA23` for 2300 by default (`IVA<percent>`).",
+              "default": ""
+            },
+            {
+              "name": "taxExemptionCode",
+              "type": "string",
+              "optional": true,
+              "summary": "The AT exemption code (`M07`…) of documents with a line at 0%, when the company has one.",
+              "default": ""
+            },
+            {
+              "name": "paymentMechanisms",
+              "type": "Record<string, string>",
+              "optional": true,
+              "summary": "Payment methods (payment-web-library's) as SAF-T payment mechanisms; see `INVOICE_EXPRESS_PAYMENT_MECHANISMS`.",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "invoice-figure-check",
+      "summary": "",
+      "exports": [
+        {
+          "name": "checkInvoiceFigures",
+          "kind": "function",
+          "import": "@sharadox/invoice-web-library/invoice-figure-check",
+          "signatures": [
+            "checkInvoiceFigures(properties: InvoiceDraftFigures, currency: string): { number: string; atcud: string }"
+          ],
+          "summary": "Checks the figures of a document made elsewhere as typed (its number and ATCUD, date, total and tax in the company's\ncurrency) and answers its number and ATCUD trimmed. Throws `InvoiceRefusal`: `number-invalid`, `atcud-invalid`,\n`date-invalid` or `amount-invalid` (another currency, not whole cents, a total of zero or less, a negative tax or\none above the total).",
+          "examples": [
+            "const { number, atcud } = checkInvoiceFigures({ number: \" FR 2027/14 \", atcud, issuedOn, total, tax }, \"EUR\");"
+          ],
+          "members": [],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "invoice-issue",
+      "summary": "",
+      "exports": [
+        {
+          "name": "issueDraftInvoice",
+          "kind": "function",
+          "import": "@sharadox/invoice-web-library/invoice-issue",
+          "signatures": [
+            "issueDraftInvoice(database: Kysely<InvoiceDatabase>, invoiceId: string, options: InvoiceOptions): Promise<Invoice>"
+          ],
+          "summary": "Issues a draft at its provider (outside any transaction, so plan it and commit first): the client read from its\nParty, the lines as planned, the same invoice id on every attempt (providers issue it once). On success the draft\nbecomes the provider's row (number, ATCUD, id, permalink) and the totals become the provider's (the legal\ndocument's); `invoice-issued` follows. A provider failure is recorded (`invoice_issue_failed`, its identifier) and\nthe draft stays for `retryDraftInvoices`; `invoice-failed` follows, and the draft is answered. A document that\nisn't a draft is answered as it is. A provider that can't issue (`recorded`) fails each time as\n`provider-unsupported` (recorded, `invoice-failed`), its draft kept for the document made elsewhere. A provider that\nissues takes over a draft planned under one that couldn't (its draft then names this provider), except a receipt.\nRefusals: `invoice-missing`, `invoice-canceled`, `provider-other` (another provider that issues was to issue it, or\na receipt planned under one that couldn't).",
+          "examples": [
+            "const invoice = await issueDraftInvoice(database, invoiceId, options);\nif (invoice.state === \"draft\") showFailure(invoice.failures.at(-1));"
+          ],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "issueInvoice",
+          "kind": "function",
+          "import": "@sharadox/invoice-web-library/invoice-issue",
+          "signatures": [
+            "issueInvoice(database: Kysely<InvoiceDatabase>, plan: InvoicePlan, options: InvoiceOptions): Promise<Invoice>"
+          ],
+          "summary": "Plans a document and issues it at once (`planInvoice`, then `issueDraftInvoice` after the plan is stored): what the\nAPI's `invoice-issue` does. A provider failure leaves the draft, answered with its failure, for the hourly retry.\nRun it outside a transaction; inside one, plan with `planInvoice` and issue after the commit. Refused up front with\n`provider-records-only` when the provider can't issue (`recorded`): record the document made elsewhere instead.",
+          "examples": [
+            "const invoice = await issueInvoice(database, { kind: \"invoice-receipt\", customerPartyId, lines }, options);"
+          ],
+          "members": [],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "invoice-line-check",
+      "summary": "",
+      "exports": [
+        {
+          "name": "checkInvoiceLines",
+          "kind": "function",
+          "import": "@sharadox/invoice-web-library/invoice-line-check",
+          "signatures": ["checkInvoiceLines(lines: readonly InvoiceLineInput[], currency: string): ProviderLine[]"],
+          "summary": "A document's lines, checked and written as stored and sent: 1 to 500 of them, each with a description (trimmed,\n1–200 characters), a quantity above zero with at most three decimals, a unit amount in the company's currency\n(never negative) and a tax rate of 0–10000 basis points. Throws `InvoiceRefusal(\"lines-invalid\")` otherwise.",
+          "examples": [
+            "checkInvoiceLines([{ description: \"Cushion\", quantity: 2, unitAmount, taxRateBasisPoints: 2300 }], \"EUR\");"
+          ],
+          "members": [],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "invoice-list",
+      "summary": "",
+      "exports": [
+        {
+          "name": "listInvoices",
+          "kind": "function",
+          "import": "@sharadox/invoice-web-library/invoice-list",
+          "signatures": [
+            "listInvoices(database: Kysely<InvoiceDatabase>, properties: InvoiceListInput, currency: string): Promise<Page<InvoiceSummary>>"
+          ],
+          "summary": "A page of documents, newest first (by date, then as made), up to 100 at a time (`readPage`): all of them, or those\nof one client, of some kinds or states, dated within `from`–`to`, or whose number holds `search`. Throws\n`PageInputError` for a wrong `limit` or `cursor`.",
+          "examples": [
+            "const page = await listInvoices(database, { customerPartyId, states: [\"issued\", \"sent\"] }, \"EUR\");"
+          ],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "InvoiceListInput",
+          "kind": "interface",
+          "import": "@sharadox/invoice-web-library/invoice-list/type",
+          "signatures": ["interface InvoiceListInput extends PageInput"],
+          "summary": "Which documents to list: of one client, of some kinds or states, dated within a span, a page at a time.",
+          "examples": [],
+          "members": [
+            {
+              "name": "customerPartyId",
+              "type": "string",
+              "optional": true,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "kinds",
+              "type": "(\"invoice\" | \"invoice-receipt\" | \"receipt\" | \"credit-note\")[]",
+              "optional": true,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "states",
+              "type": "(\"draft\" | \"issued\" | \"sent\" | \"canceled\")[]",
+              "optional": true,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "from",
+              "type": "string",
+              "optional": true,
+              "summary": "Dated on or after (`2027-03-01`).",
+              "default": ""
+            },
+            {
+              "name": "to",
+              "type": "string",
+              "optional": true,
+              "summary": "Dated on or before.",
+              "default": ""
+            },
+            {
+              "name": "search",
+              "type": "string",
+              "optional": true,
+              "summary": "A part of the number.",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "invoice-migrate",
+      "summary": "",
+      "exports": [
+        {
+          "name": "migrateInvoice",
+          "kind": "function",
+          "import": "@sharadox/invoice-web-library/invoice-migrate",
+          "signatures": [
+            "migrateInvoice(database: Kysely<Schema>, options?: InvoiceMigrationOptions): Promise<string[]>"
+          ],
+          "summary": "Creates or updates the invoice tables on their own, in their schema (`platform` by default, made when missing),\nrecorded in `invoice_migration`, then puts the connection's search path back. Returns the names applied. An\napplication composing several libraries (platform-web-library's `migratePlatform`) applies\n`createInvoiceMigrations` itself instead.",
+          "examples": ["await migrateInvoice(database, { schema: \"platform\" });"],
+          "members": [],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "invoice-migration",
+      "summary": "",
+      "exports": [
+        {
+          "name": "INVOICE_MIGRATION_TABLE",
+          "kind": "constant",
+          "import": "@sharadox/invoice-web-library/invoice-migration",
+          "signatures": ["INVOICE_MIGRATION_TABLE: \"invoice_migration\""],
+          "summary": "The table that records which invoice migrations a database has applied, when they run on their own.",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "INVOICE_ISSUED_TABLES",
+          "kind": "constant",
+          "import": "@sharadox/invoice-web-library/invoice-migration",
+          "signatures": [
+            "INVOICE_ISSUED_TABLES: { invoice-express: \"invoice_invoice_express\"; moloni: \"invoice_moloni\"; memory: \"invoice_memory\" }"
+          ],
+          "summary": "Each issuing provider's table: the document's id, number and ATCUD there. Adding a provider adds one.",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "INVOICE_TABLES",
+          "kind": "constant",
+          "import": "@sharadox/invoice-web-library/invoice-migration",
+          "signatures": [
+            "INVOICE_TABLES: readonly [\"invoice\", \"invoice_invoice\", \"invoice_invoice_receipt\", \"invoice_receipt\", \"invoice_credit_note\", \"invoice_credit_note_of\", \"invoice_receipt_of\", \"in…"
+          ],
+          "summary": "Every table the migrations make.",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "INVOICE_OUTSIDE_REFERENCES",
+          "kind": "constant",
+          "import": "@sharadox/invoice-web-library/invoice-migration",
+          "signatures": ["INVOICE_OUTSIDE_REFERENCES: readonly InvoiceOutsideReference[]"],
+          "summary": "The columns naming another library's things by id, without a foreign key, so this library depends on no other\ndomain library's tables: an application composing them (the platform's link migrations) adds the keys, each\n`RESTRICT` (a legal document keeps its client and its PDF for 10 years).",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "createInvoiceMigrations",
+          "kind": "function",
+          "import": "@sharadox/invoice-web-library/invoice-migration",
+          "signatures": ["createInvoiceMigrations(properties?: InvoiceMigrationOptions): Migration[]"],
+          "summary": "The invoice tables, forward only, for a schema (the migrations run with it first in the search path), by the\nworkspace's Database rules: `invoice` (client, totals in minor units, date), its type (exactly one of\n`invoice_invoice`, `invoice_invoice_receipt`, `invoice_receipt`, `invoice_credit_note`), what a credit note credits\n(with why) and what a receipt pays (with how it was paid; `RESTRICT`), its lines, its origin (exactly one of `invoice_draft` with the provider\nthat issues it, each provider's table, `invoice_recorded`: a draft becomes issued by swapping its row in one\ntransaction), its PDF, its failed attempts, and the facts `invoice_canceled` and `invoice_sent`; then\n`invoice_recorded_draft` (the number and ATCUD typed for a draft of a document made elsewhere, saved before its PDF).\nThe first\nmigration also writes the schema's audit and type-count functions (`create or replace`).",
+          "examples": [
+            "await migrate(connection, createInvoiceMigrations({ schema: \"platform\" }), { table: INVOICE_MIGRATION_TABLE });"
+          ],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "InvoiceMigrationOptions",
+          "kind": "interface",
+          "import": "@sharadox/invoice-web-library/invoice-migration/type",
+          "signatures": ["interface InvoiceMigrationOptions"],
+          "summary": "Where the invoice tables go, and whom their audit columns name.",
+          "examples": [],
+          "members": [
+            {
+              "name": "schema",
+              "type": "string",
+              "optional": true,
+              "summary": "The schema of the tables (`platform` by default).",
+              "default": ""
+            },
+            {
+              "name": "actorTable",
+              "type": "string",
+              "optional": true,
+              "summary": "The table of whoever acts, which the audit columns reference (`account.application_account` by default).",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "InvoiceOutsideReference",
+          "kind": "interface",
+          "import": "@sharadox/invoice-web-library/invoice-migration/type",
+          "signatures": ["interface InvoiceOutsideReference"],
+          "summary": "A column naming a thing of another library, which an application composing both gives a foreign key.",
+          "examples": [],
+          "members": [
+            {
+              "name": "table",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "column",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "references",
+              "type": "string",
+              "optional": false,
+              "summary": "The other library's table (`party`, file-web-library's `file`).",
+              "default": ""
+            },
+            {
+              "name": "onDelete",
+              "type": "\"restrict\"",
+              "optional": false,
+              "summary": "What the key does when the thing goes: `restrict`, as a legal document keeps its client and its PDF.",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "invoice-operation",
+      "summary": "",
+      "exports": [
+        {
+          "name": "createInvoiceOperations",
+          "kind": "function",
+          "import": "@sharadox/invoice-web-library/invoice-operation",
+          "signatures": [
+            "createInvoiceOperations(options: InvoiceOptions): { invoice-list; invoice-read; invoice-issue; invoice-credit; invoice-record; invoice-draft-save; invoice-cancel; invoice-pdf-read; … 2 more }"
+          ],
+          "summary": "The invoice operations, each declared once for an application's operation registry (its API routes, server\nactions, OpenAPI and `llms.txt`): `invoice-list`, `invoice-read`, `invoice-issue` (an invoice, invoice-receipt or\nreceipt through the provider), `invoice-credit` (a credit note), `invoice-record` (a document made elsewhere),\n`invoice-draft-save` (its draft, before its PDF), `invoice-cancel`, `invoice-pdf-read`, `invoice-send` and `invoice-saft-export`. Each names the way of the Action it\nneeds; the application decides which Action (`invoice`; a client reading their own: `own-work`, scoped to their\nParty), checks it, parses the input with `input`, and answers an `InvoiceRefusal` as `{ \"refused\": reason }`.",
+          "examples": [
+            "const operations = createInvoiceOperations(options);\nconst issue = operations[\"invoice-issue\"];\nconst invoice = await issue.run(database, issue.input.parse(body));"
+          ],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "InvoiceOperationWay",
+          "kind": "type",
+          "import": "@sharadox/invoice-web-library/invoice-operation/type",
+          "signatures": ["type InvoiceOperationWay = \"create\" | \"read\" | \"write\" | \"delete\""],
+          "summary": "The four ways of an Action in the account system.",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "InvoiceOperation",
+          "kind": "interface",
+          "import": "@sharadox/invoice-web-library/invoice-operation/type",
+          "signatures": ["interface InvoiceOperation"],
+          "summary": "One operation an API (and an agent) can call, declared once: its name (`<object>-<verb>`, served at\n`/api/<object>/<verb>`), the way of the Action it needs (the application picks the Action: `invoice`, or a client's\n`own-work` for reading their own), what it does, its input and output schemas, and what runs it with the parsed\ninput.",
+          "examples": [],
+          "members": [
+            {
+              "name": "name",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "way",
+              "type": "InvoiceOperationWay",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "description",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "input",
+              "type": "Input",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "output",
+              "type": "Output",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "run",
+              "type": "(database: Kysely<InvoiceFileDatabase>, input: output<Input>) => Promise<output<Output>>",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "invoice-options",
+      "summary": "",
+      "exports": [
+        {
+          "name": "InvoiceEvent",
+          "kind": "type",
+          "import": "@sharadox/invoice-web-library/invoice-options/type",
+          "signatures": [
+            "type InvoiceEvent = { type: \"invoice-issued\"; invoice: Invoice } | { type: \"invoice-failed\"; invoice: Invoice; messageIdentifier: string } | { type: \"invoice-recorded\"; invoice: In…"
+          ],
+          "summary": "Something that happened to a document, for the application (emails, Communications, the feed).",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "InvoiceOptions",
+          "kind": "interface",
+          "import": "@sharadox/invoice-web-library/invoice-options/type",
+          "signatures": ["interface InvoiceOptions"],
+          "summary": "What the invoice functions work with: the company's settings, its provider, and the application's parts.",
+          "examples": [],
+          "members": [
+            {
+              "name": "configuration",
+              "type": "InvoiceConfiguration",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "provider",
+              "type": "InvoicingProvider",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "readCustomer",
+              "type": "(partyId: string) => Promise<InvoiceCustomer>",
+              "optional": false,
+              "summary": "The client a document is issued to, from its Party (party-web-library's `readParty`, mapped).",
+              "default": ""
+            },
+            {
+              "name": "files",
+              "type": "Omit<FileServer<FileDatabase>, \"database\">",
+              "optional": true,
+              "summary": "Where PDFs are stored (file-web-library's server without its database, which is the functions' own).",
+              "default": ""
+            },
+            {
+              "name": "deliver",
+              "type": "(invoice: Invoice, email: ProviderEmail) => Promise<void>",
+              "optional": true,
+              "summary": "Sends a document by email when its provider can't (`recorded`, Moloni): the application's own email with the PDF.",
+              "default": ""
+            },
+            {
+              "name": "onEvent",
+              "type": "(event: InvoiceEvent) => void | Promise<void>",
+              "optional": true,
+              "summary": "Told of each event, after the change is stored.",
+              "default": ""
+            },
+            {
+              "name": "now",
+              "type": "() => Date",
+              "optional": true,
+              "summary": "The clock; `new Date()` by default.",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "invoice-pdf-read",
+      "summary": "",
+      "exports": [
+        {
+          "name": "readInvoicePdf",
+          "kind": "function",
+          "import": "@sharadox/invoice-web-library/invoice-pdf-read",
+          "signatures": [
+            "readInvoicePdf(database: Kysely<InvoiceFileDatabase>, invoiceId: string, options: InvoiceOptions): Promise<{ fileId: string }>"
+          ],
+          "summary": "A document's PDF as a file (file-web-library's id, which the application serves at `/file/<id>.pdf`): the one\nstored, or the provider's, fetched and stored the first time. Refusals: `invoice-missing`, `invoice-draft`,\n`files-missing` (no storage given), `provider-other` (another provider issued it), `provider-unsupported`,\n`pdf-pending` (the provider is still making it: ask again shortly).",
+          "examples": ["const { fileId } = await readInvoicePdf(database, invoiceId, options);"],
+          "members": [],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "invoice-pdf-store",
+      "summary": "",
+      "exports": [
+        {
+          "name": "INVOICE_PDF_MAXIMUM_BYTES",
+          "kind": "constant",
+          "import": "@sharadox/invoice-web-library/invoice-pdf-store",
+          "signatures": ["INVOICE_PDF_MAXIMUM_BYTES: number"],
+          "summary": "The largest PDF kept for a document.",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "storeInvoicePdf",
+          "kind": "function",
+          "import": "@sharadox/invoice-web-library/invoice-pdf-store",
+          "signatures": [
+            "storeInvoicePdf(server: FileServer<InvoiceFileDatabase>, invoiceId: string, bytes: Uint8Array): Promise<string>"
+          ],
+          "summary": "Stores a document's PDF (a provider's) with file-web-library: checked as any upload is (`checkUpload`, PDF only:\nno JavaScript, actions or embedded files), its file row (thing `invoice`) and the document's `invoice_file` in one\ntransaction, then its object (a storage that fails removes the row again and throws). Answers the file's id.\nRefusals: `file-not-pdf`.",
+          "examples": ["const fileId = await storeInvoicePdf(server, invoiceId, bytes);"],
+          "members": [],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "invoice-plan",
+      "summary": "",
+      "exports": [
+        {
+          "name": "planInvoice",
+          "kind": "function",
+          "import": "@sharadox/invoice-web-library/invoice-plan",
+          "signatures": [
+            "planInvoice(database: Kysely<InvoiceDatabase>, plan: InvoicePlan, options: InvoiceOptions): Promise<string>"
+          ],
+          "summary": "Plans a document the provider will issue: its row, type, lines and totals (money-web-library's `calculateTotals`,\nthe company's `pricesIncludeTax`), what it credits or pays, and its draft naming the provider, in one transaction\n(the caller's, when it is in one), without calling the provider: `issueDraftInvoice` does, after the commit (a\nprovider call never holds a transaction open, and a draft that fails is retried by `retryDraftInvoices`). A credit\nnote never credits more than its invoice's total, nor receipts cover more than it; both lock the invoice first, and\nneed it issued by this provider (a credit note may also credit a document made elsewhere, by its number). A provider\nthat can't issue (`recorded`) plans too: its draft waits in Finance's To Invoice list (`listInvoices` of drafts) for\nthe document made elsewhere (`recordInvoice` with `draftInvoiceId`), so recording a payment never depends on its\ndocument. Answers the id. Refusals: `invoice-missing`, `invoice-draft`, `invoice-canceled`,\n`invoice-not-creditable`, `invoice-not-payable`, `provider-other`, `lines-invalid`, `amount-invalid`,\n`date-invalid`, `reason-invalid`, `payment-method-invalid`, `credit-exceeded`, `payment-exceeded`.",
+          "examples": [
+            "const invoiceId = await planInvoice(database, { kind: \"invoice-receipt\", customerPartyId, lines }, options);"
+          ],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "InvoicePlan",
+          "kind": "type",
+          "import": "@sharadox/invoice-web-library/invoice-plan/type",
+          "signatures": [
+            "type InvoicePlan = { kind: \"invoice\" | \"invoice-receipt\"; customerPartyId: string; lines: InvoiceLineInput[]; issuedOn?: string } | { kind: \"credit-note\"; creditedInvoiceId: strin…"
+          ],
+          "summary": "A document to issue through the provider: an invoice (for an amount owed) or an invoice-receipt (for a payment\nreceived) to a client, with its lines; a credit note of an issued invoice, with its lines and why; or a receipt of\na payment of an issued invoice. `issuedOn` is today in the company's time zone unless given.",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "invoice-read",
+      "summary": "",
+      "exports": [
+        {
+          "name": "readInvoice",
+          "kind": "function",
+          "import": "@sharadox/invoice-web-library/invoice-read",
+          "signatures": [
+            "readInvoice(database: Kysely<InvoiceDatabase>, invoiceId: string, currency: string): Promise<Invoice | null>"
+          ],
+          "summary": "One document with its lines (in order) and its failed attempts (oldest first), or null when there is none. Ids that\naren't UUIDs find nothing.",
+          "examples": ["const invoice = await readInvoice(database, invoiceId, \"EUR\");"],
+          "members": [],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "invoice-record",
+      "summary": "",
+      "exports": [
+        {
+          "name": "recordInvoice",
+          "kind": "function",
+          "import": "@sharadox/invoice-web-library/invoice-record",
+          "signatures": [
+            "recordInvoice(database: Kysely<InvoiceFileDatabase>, recording: InvoiceRecording, options: Pick<InvoiceOptions, \"configuration\" | \"files\" | \"onEvent\">): Promise<Invoice>"
+          ],
+          "summary": "Records a document made elsewhere (the `recorded` provider's way, and any company's documents made before): its\nrow, type, number and ATCUD (`invoice_recorded`), its PDF (a file of file-web-library's that is a PDF), its lines\nwhen given, and what it credits or pays, in one transaction. It is final at once (no draft) and is never sent to a\nprovider. With `draftInvoiceId` it is the document made for a queued draft (one planned with a provider that can't\nissue, listed To Invoice): the draft becomes it, keeping its id, kind, client, lines and what it credits or pays,\nwith the printed figures (number, ATCUD, date, total, tax, PDF); its failed attempts stay as its history. A draft\nsaved before its PDF (`saveInvoiceDraft`) is recorded the same way, once the PDF is there.\n`invoice-recorded` follows. Refusals: `invoice-missing`, `invoice-not-draft`, `invoice-draft`, `invoice-canceled`,\n`invoice-not-creditable`, `invoice-not-payable`, `number-invalid`, `atcud-invalid`, `date-invalid`,\n`amount-invalid`, `reason-invalid`, `payment-method-invalid`, `lines-invalid`, `file-missing`, `file-not-pdf`,\n`files-missing`, `number-taken`, `file-in-use`.",
+          "examples": [
+            "await recordInvoice(database, { kind: \"invoice-receipt\", customerPartyId, number: \"FR 2027/14\", atcud: \"JJ37GTBF-14\",\n  issuedOn: \"2027-03-29\", total, tax, fileId }, options);\nawait recordInvoice(database, { draftInvoiceId, number: \"FR 2027/15\", atcud: \"JJ37GTBF-15\", issuedOn: \"2027-03-30\",\n  total, tax, fileId }, options);"
+          ],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "InvoiceDraftFigures",
+          "kind": "interface",
+          "import": "@sharadox/invoice-web-library/invoice-record/type",
+          "signatures": ["interface InvoiceDraftFigures"],
+          "summary": "What a document made elsewhere carries, as printed, but its PDF: its legal number and ATCUD, its date, total and tax.",
+          "examples": [],
+          "members": [
+            {
+              "name": "number",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "atcud",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "issuedOn",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "total",
+              "type": "Money",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "tax",
+              "type": "Money",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "InvoiceRecordedFigures",
+          "kind": "interface",
+          "import": "@sharadox/invoice-web-library/invoice-record/type",
+          "signatures": ["interface InvoiceRecordedFigures extends InvoiceDraftFigures"],
+          "summary": "What every document made elsewhere carries, as printed: its legal number and ATCUD, its date, total, tax and PDF.",
+          "examples": [],
+          "members": [
+            {
+              "name": "fileId",
+              "type": "string",
+              "optional": false,
+              "summary": "Its PDF: a file uploaded with file-web-library (`completeUpload`).",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "InvoiceNewRecording",
+          "kind": "interface",
+          "import": "@sharadox/invoice-web-library/invoice-record/type",
+          "signatures": ["interface InvoiceNewRecording extends InvoiceRecordedFigures"],
+          "summary": "A new document made elsewhere (Sage 50c), typed in: its type, its client (or, for a credit note or a receipt, the\ndocument it credits or pays, whose client it takes), its figures, and optionally its lines.",
+          "examples": [],
+          "members": [
+            {
+              "name": "draftInvoiceId",
+              "type": "undefined",
+              "optional": true,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "kind",
+              "type": "\"invoice\" | \"invoice-receipt\" | \"receipt\" | \"credit-note\"",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "customerPartyId",
+              "type": "string",
+              "optional": true,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "creditedInvoiceId",
+              "type": "string",
+              "optional": true,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "paidInvoiceId",
+              "type": "string",
+              "optional": true,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "reason",
+              "type": "string",
+              "optional": true,
+              "summary": "For a credit note: why.",
+              "default": ""
+            },
+            {
+              "name": "paymentMethod",
+              "type": "string",
+              "optional": true,
+              "summary": "For a receipt: how it was paid (`bank-transfer`…).",
+              "default": ""
+            },
+            {
+              "name": "lines",
+              "type": "InvoiceLineInput[]",
+              "optional": true,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "InvoiceDraftRecording",
+          "kind": "interface",
+          "import": "@sharadox/invoice-web-library/invoice-record/type",
+          "signatures": ["interface InvoiceDraftRecording extends InvoiceRecordedFigures"],
+          "summary": "The document made elsewhere for a queued draft (one planned with a provider that can't issue, listed To Invoice):\nthe draft's id and the figures; its kind, client, lines and what it credits or pays are the draft's.",
+          "examples": [],
+          "members": [
+            {
+              "name": "draftInvoiceId",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "InvoiceRecording",
+          "kind": "type",
+          "import": "@sharadox/invoice-web-library/invoice-record/type",
+          "signatures": ["type InvoiceRecording = InvoiceNewRecording | InvoiceDraftRecording"],
+          "summary": "A document made elsewhere: a new one, or the one made for a queued draft.",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "invoice-record-form",
+      "summary": "",
+      "exports": [
+        {
+          "name": "InvoiceRecordForm",
+          "kind": "component",
+          "import": "@sharadox/invoice-web-library/invoice-record-form",
+          "signatures": ["InvoiceRecordForm(properties: InvoiceRecordFormProperties): Element"],
+          "summary": "The \"record an invoice\" form, for documents made in another invoicing program (Sage 50c): Type, Number and ATCUD as\nprinted, Date, Total and VAT, and the PDF (dropped or chosen, uploaded with file-web-library, its name shown once\nstored), then Record, with a\nspinner while it saves and a notification of the result. Refused documents keep what was typed; a recorded one\nempties the form. Record waits for the PDF; Save Draft (with `onDraftSave`) saves the figures without it and keeps\nthem shown, and a saved draft's figures (`draft`) fill the form. With `kind` (a draft's own) there is no Type to\nchoose and Record names it (\"Record Credit Note\").",
+          "examples": [
+            "<InvoiceRecordForm locale=\"pt\" customerPartyId={party.id} currency=\"EUR\" today=\"2027-03-29\"\n  createUpload={createUpload} completeUpload={completeUpload} onRecord={recordClientInvoice} />"
+          ],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "InvoiceRecordFormProperties",
+          "kind": "interface",
+          "import": "@sharadox/invoice-web-library/invoice-record-form/type",
+          "signatures": ["interface InvoiceRecordFormProperties extends UploadActions"],
+          "summary": "",
+          "examples": [],
+          "members": [
+            {
+              "name": "locale",
+              "type": "InvoiceLocale",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "customerPartyId",
+              "type": "string",
+              "optional": false,
+              "summary": "The client whose document it is (the form lives on the client's page).",
+              "default": ""
+            },
+            {
+              "name": "currency",
+              "type": "string",
+              "optional": false,
+              "summary": "The company's currency (`EUR`).",
+              "default": ""
+            },
+            {
+              "name": "onRecord",
+              "type": "(recording: InvoiceRecording) => Promise<ScreenAnswer>",
+              "optional": false,
+              "summary": "Records it (a server action around `recordInvoice`): null once recorded, or why not.",
+              "default": ""
+            },
+            {
+              "name": "onDraftSave",
+              "type": "(draft: Omit<InvoiceNewDraftSave, \"kind\"> & { kind: \"invoice\" | \"invoice-receipt\" | \"receipt\" | \"credit-note\" }) => Promise<ScreenAnswer>",
+              "optional": true,
+              "summary": "Saves the figures typed as a draft, without the PDF (a server action around `saveInvoiceDraft`): null once saved,\nor why not. Its kind is the one chosen (invoice or invoice-receipt), or `kind` when given. Without it, no Save\nDraft.",
+              "default": ""
+            },
+            {
+              "name": "draft",
+              "type": "InvoiceDraftFigures",
+              "optional": true,
+              "summary": "A saved draft's figures (its `recordedDraft`, date, total and tax), filling the form.",
+              "default": ""
+            },
+            {
+              "name": "today",
+              "type": "string",
+              "optional": false,
+              "summary": "Today in the company's time zone (the date's default and latest day).",
+              "default": ""
+            },
+            {
+              "name": "send",
+              "type": "(address: UploadAddress, file: Blob, options: FileSendOptions) => Promise<boolean>",
+              "optional": true,
+              "summary": "How the PDF's bytes go to storage (file-web-library's default when left out).",
+              "default": ""
+            },
+            {
+              "name": "kind",
+              "type": "\"invoice\" | \"invoice-receipt\" | \"receipt\" | \"credit-note\"",
+              "optional": true,
+              "summary": "The document's kind when it is already known (a draft waiting for its document, a credit note): no Type to\nchoose, and the button (and the default title) name it (\"Record Credit Note\"). Chosen in the form otherwise.",
+              "default": ""
+            },
+            {
+              "name": "title",
+              "type": "string",
+              "optional": true,
+              "summary": "The card's title; the words' Record Invoice (Record and the kind, with `kind`) by default.",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "invoice-refusal",
+      "summary": "",
+      "exports": [
+        {
+          "name": "InvoiceRefusal",
+          "kind": "class",
+          "import": "@sharadox/invoice-web-library/invoice-refusal",
+          "signatures": ["class InvoiceRefusal extends Error"],
+          "summary": "An invoice operation refused for a known reason (see `InvoiceRefusalReason`): the operations answer it as\n`{ refused: reason }`, and screens translate it.",
+          "examples": ["throw new InvoiceRefusal(\"invoice-draft\");"],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "isInvoiceRefusal",
+          "kind": "function",
+          "import": "@sharadox/invoice-web-library/invoice-refusal",
+          "signatures": ["isInvoiceRefusal(error: unknown): error is InvoiceRefusal"],
+          "summary": "Whether something thrown is an `InvoiceRefusal`.",
+          "examples": ["if (isInvoiceRefusal(error)) return { refused: error.reason };"],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "InvoiceRefusalReason",
+          "kind": "type",
+          "import": "@sharadox/invoice-web-library/invoice-refusal/type",
+          "signatures": [
+            "type InvoiceRefusalReason = \"invoice-missing\" | \"file-missing\" | \"files-missing\" | \"lines-invalid\" | \"amount-invalid\" | \"date-invalid\" | \"number-invalid\" | \"atcud-invalid\" | \"reason-invali…"
+          ],
+          "summary": "Why an invoice function refused (a reason key; words for it come from `INVOICE_WORDS` or the application):\n\n- `invoice-missing`, `file-missing`: no such thing;\n- `files-missing`: the application gave no file storage for PDFs;\n- `lines-invalid`, `amount-invalid`, `date-invalid`, `number-invalid`, `atcud-invalid`, `reason-invalid`,\n  `email-invalid`, `period-invalid`, `payment-method-invalid`: a value that isn't one;\n- `number-taken`: another recorded document has that number;\n- `file-in-use`: that PDF is already another document's;\n- `file-not-pdf`: the file given for a recorded document isn't a PDF;\n- `invoice-draft`: not final yet (it can't be sent, credited, canceled or paid);\n- `invoice-not-draft`: already final, so no document made elsewhere can be recorded for it;\n- `invoice-canceled`: already canceled;\n- `invoice-not-creditable`: only invoices and invoice-receipts take credit notes;\n- `invoice-not-payable`: only invoices take receipts;\n- `credit-exceeded`: the credit notes would take back more than the invoice's total;\n- `payment-exceeded`: the receipts would cover more than the invoice's total;\n- `cancel-too-late`: only a document dated today can be canceled (credit it instead);\n- `invoice-in-use`: a credit note or a receipt depends on it (cancel those first);\n- `provider-other`: another provider issued it, so this one can't change it;\n- `provider-records-only`: the provider issues nothing (`recorded`), so a document can't be issued at once\n  (`issueInvoice`, the `invoice-issue` operation): record the document made elsewhere instead (planned documents\n  wait as drafts for it);\n- `provider-unsupported`: the provider can't do that (the application does it: sends the PDF itself, say);\n- `pdf-pending`: the provider is still making the PDF (ask again shortly);\n- `provider-unavailable`, `provider-authentication`, `provider-refused`, `provider-missing`, `provider-conflict`:\n  the provider failed (see `InvoicingProviderErrorIdentifier`).",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "invoice-retry",
+      "summary": "",
+      "exports": [
+        {
+          "name": "retryDraftInvoices",
+          "kind": "function",
+          "import": "@sharadox/invoice-web-library/invoice-retry",
+          "signatures": [
+            "retryDraftInvoices(database: Kysely<InvoiceDatabase>, options: InvoiceOptions, properties?: { limit?: number }): Promise<{ issued: number; failed: number }>"
+          ],
+          "summary": "The hourly job: issues again every draft this provider is to issue (not canceled), oldest first, up to `limit`\n(50 by default), one at a time, with the drafts planned under a provider that couldn't issue (but receipts: see\n`issueDraftInvoice`), which it takes over; never a draft saved from a document made elsewhere (`saveInvoiceDraft`). Answers how many were issued and how many failed again (recorded on\neach). A provider that can't issue (`recorded`) tries nothing: its drafts wait for the documents made elsewhere.",
+          "examples": ["const { issued, failed } = await retryDraftInvoices(database, options);"],
+          "members": [],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "invoice-select",
+      "summary": "",
+      "exports": [
+        {
+          "name": "INVOICE_KIND_SQL",
+          "kind": "constant",
+          "import": "@sharadox/invoice-web-library/invoice-select",
+          "signatures": [
+            "INVOICE_KIND_SQL: RawBuilder<\"invoice\" | \"invoice-receipt\" | \"receipt\" | \"credit-note\">"
+          ],
+          "summary": "The SQL of a document's kind.",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "INVOICE_STATE_SQL",
+          "kind": "constant",
+          "import": "@sharadox/invoice-web-library/invoice-select",
+          "signatures": ["INVOICE_STATE_SQL: RawBuilder<\"draft\" | \"issued\" | \"sent\" | \"canceled\">"],
+          "summary": "The SQL of a document's state.",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "selectInvoiceSummaries",
+          "kind": "function",
+          "import": "@sharadox/invoice-web-library/invoice-select",
+          "signatures": [
+            "selectInvoiceSummaries(database: Kysely<InvoiceDatabase>): SelectQueryBuilder<{ invoice: InvoiceTable; invoice_invoice_express: Nullable<InvoiceInvoiceExpressTable>; invoice_moloni: Nullable<InvoiceIssuedTable>; invoice…"
+          ],
+          "summary": "Every document's summary as one query (its kind, state, origin, number and ATCUD from whichever origin table it\nhas, the figures typed for a draft of a document made elsewhere, its PDF, what it credits or pays, what its credit notes took back), for `where`, ordering and paging.",
+          "examples": [
+            "const rows = await selectInvoiceSummaries(database).where(\"invoice.id\", \"=\", invoiceId).execute();"
+          ],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "toInvoiceSummary",
+          "kind": "function",
+          "import": "@sharadox/invoice-web-library/invoice-select",
+          "signatures": [
+            "toInvoiceSummary(row: { id; customer_party_id; total_amount; tax_amount; created_at; permalink_token; credited_invoice_id; paid_invoice_id; … 13 more }, currency: string): InvoiceSummary"
+          ],
+          "summary": "A summary row as the `InvoiceSummary` lists show, its amounts as Money in the company's currency.",
+          "examples": ["const summaries = rows.map((row) => toInvoiceSummary(row, \"EUR\"));"],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "InvoiceSummaryRow",
+          "kind": "type",
+          "import": "@sharadox/invoice-web-library/invoice-select/type",
+          "signatures": [
+            "type InvoiceSummaryRow = Awaited<ReturnType<ReturnType<typeof selectInvoiceSummaries>[\"executeTakeFirstOrThrow\"]>>"
+          ],
+          "summary": "One row of `selectInvoiceSummaries`.",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "invoice-send",
+      "summary": "",
+      "exports": [
+        {
+          "name": "sendInvoice",
+          "kind": "function",
+          "import": "@sharadox/invoice-web-library/invoice-send",
+          "signatures": [
+            "sendInvoice(database: Kysely<InvoiceDatabase>, properties: { invoiceId: string } & ProviderEmail, options: InvoiceOptions): Promise<Invoice>"
+          ],
+          "summary": "Emails a final document to the client: through its provider when the provider issued it and can (`email`), else\nthrough the application's `deliver` (its own email with the PDF attached); then records `invoice_sent` (once) and\ntells `invoice-sent`. Sending again is allowed. Refusals: `invoice-missing`, `invoice-draft`, `invoice-canceled`,\n`email-invalid`, `provider-unsupported` (neither can send it).",
+          "examples": ["await sendInvoice(database, { invoiceId, to: \"ana@example.com\" }, options);"],
+          "members": [],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "invoice-table",
+      "summary": "",
+      "exports": [
+        {
+          "name": "InvoiceTable",
+          "kind": "component",
+          "import": "@sharadox/invoice-web-library/invoice-table",
+          "signatures": ["InvoiceTable(properties: InvoiceTableProperties): Element"],
+          "summary": "Documents in a table (cards on a phone): Number (a link to the document; a draft, without one yet, says No Number Yet), Type, Client\n(when `customerName` is given), Date, Total and State (with Credited or Partly Credited), a page at a time as the\nlist's end nears. Skeleton rows while the first page is on its way; an empty state with `addAction` when there is\nnone.",
+          "examples": [
+            "<InvoiceTable locale=\"pt\" invoices={listInvoices(database, {}, \"EUR\")} readInvoicePage={readInvoicePage}\n  invoiceHref={({ id }) => `/pt/invoice/${id}`} customerName={({ customerPartyId }) => names[customerPartyId]} />"
+          ],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "InvoiceTableProperties",
+          "kind": "interface",
+          "import": "@sharadox/invoice-web-library/invoice-table/type",
+          "signatures": ["interface InvoiceTableProperties"],
+          "summary": "",
+          "examples": [],
+          "members": [
+            {
+              "name": "locale",
+              "type": "InvoiceLocale",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "invoices",
+              "type": "Promise<Page<InvoiceSummary>>",
+              "optional": false,
+              "summary": "The first page, on its way (`listInvoices`).",
+              "default": ""
+            },
+            {
+              "name": "readInvoicePage",
+              "type": "PageRead<InvoiceSummary>",
+              "optional": false,
+              "summary": "Reads the next page (a server action around `listInvoices` with the same filters), as the list's end nears.",
+              "default": ""
+            },
+            {
+              "name": "invoiceHref",
+              "type": "(invoice: InvoiceSummary) => string",
+              "optional": false,
+              "summary": "A document's page.",
+              "default": ""
+            },
+            {
+              "name": "customerName",
+              "type": "(invoice: InvoiceSummary) => string",
+              "optional": true,
+              "summary": "The client's name of a document (from the party library), shown beside it; left out, no Client column.",
+              "default": ""
+            },
+            {
+              "name": "caption",
+              "type": "string",
+              "optional": true,
+              "summary": "What the table holds (\"Ana's Invoices\"); the words' Invoices by default.",
+              "default": ""
+            },
+            {
+              "name": "addAction",
+              "type": "ReactNode",
+              "optional": true,
+              "summary": "The way to make or record the first one, shown when there is none.",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "invoice-today",
+      "summary": "",
+      "exports": [
+        {
+          "name": "invoiceToday",
+          "kind": "function",
+          "import": "@sharadox/invoice-web-library/invoice-today",
+          "signatures": ["invoiceToday(properties: Pick<InvoiceOptions, \"configuration\" | \"now\">): string"],
+          "summary": "Today's date in the company's time zone (`2027-03-29`), by the options' clock.",
+          "examples": ["const issuedOn = invoiceToday(options);"],
+          "members": [],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "invoice-words",
+      "summary": "",
+      "exports": [
+        {
+          "name": "INVOICE_WORDS",
+          "kind": "constant",
+          "import": "@sharadox/invoice-web-library/invoice-words",
+          "signatures": ["INVOICE_WORDS: { common; invoice; field; kind; state; credit; refusal }"],
+          "summary": "Every word of the invoice screens, in English and European Portuguese (Portugal's legal names of the documents):\nTitle Case for labels, buttons and headings (Portuguese with its small words in lowercase), sentences for the rest.\nNothing here names a company.",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "say",
+          "kind": "function",
+          "import": "@sharadox/invoice-web-library/invoice-words",
+          "signatures": ["say(text: InvoiceText, locale: InvoiceLocale): string"],
+          "summary": "A text in the reader's language.",
+          "examples": ["say(INVOICE_WORDS.kind[\"credit-note\"], \"pt\"); // \"Nota de Crédito\""],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "explainInvoiceRefusal",
+          "kind": "function",
+          "import": "@sharadox/invoice-web-library/invoice-words",
+          "signatures": ["explainInvoiceRefusal(properties: { reason: string }, locale: InvoiceLocale): string"],
+          "summary": "The words of a refusal's reason (an invoice function's, or the application's own, which falls back to a generic\nsentence).",
+          "examples": [
+            "explainInvoiceRefusal({ reason: \"cancel-too-late\" }, \"en\"); // \"It can only be canceled on its own day. Issue a credit note instead.\""
+          ],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "pdfDropWords",
+          "kind": "function",
+          "import": "@sharadox/invoice-web-library/invoice-words",
+          "signatures": ["pdfDropWords(locale: InvoiceLocale): FileDropWords"],
+          "summary": "The words of the PDF's drop zone (file-web-library's `FileDrop`), its upload refusals explained: a file that isn't\na PDF says so, any other the generic sentence.",
+          "examples": ["<FileDrop accept=\"application/pdf\" words={pdfDropWords(\"pt\")} {...uploadActions} />"],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "InvoiceLocale",
+          "kind": "type",
+          "import": "@sharadox/invoice-web-library/invoice-words/type",
+          "signatures": ["type InvoiceLocale = \"en\" | \"pt\""],
+          "summary": "The languages of the invoice screens: English and European Portuguese.",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "InvoiceText",
+          "kind": "type",
+          "import": "@sharadox/invoice-web-library/invoice-words/type",
+          "signatures": ["type InvoiceText = Record<InvoiceLocale, string>"],
+          "summary": "A text in every language of the screens.",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "invoicing-provider",
+      "summary": "",
+      "exports": [
+        {
+          "name": "InvoicingCapability",
+          "kind": "type",
+          "import": "@sharadox/invoice-web-library/invoicing-provider/type",
+          "signatures": ["type InvoicingCapability = \"issue\" | \"pdf\" | \"email\" | \"cancel\" | \"saft\""],
+          "summary": "What a provider can do, so an application knows what to do itself: `issue` (invoices, invoice-receipts, credit notes\nand receipts), `pdf` (read a document's PDF), `email` (send a document to the client), `cancel` (annul a document\nat the provider), `saft` (export the SAF-T (PT) file of a month).",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "ProviderReference",
+          "kind": "interface",
+          "import": "@sharadox/invoice-web-library/invoicing-provider/type",
+          "signatures": ["interface ProviderReference"],
+          "summary": "A document the provider issued, as it knows it: its type and its own id.",
+          "examples": [],
+          "members": [
+            {
+              "name": "kind",
+              "type": "\"invoice\" | \"invoice-receipt\" | \"receipt\" | \"credit-note\"",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "externalId",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "ProviderLine",
+          "kind": "interface",
+          "import": "@sharadox/invoice-web-library/invoicing-provider/type",
+          "signatures": ["interface ProviderLine"],
+          "summary": "One line sent to the provider.",
+          "examples": [],
+          "members": [
+            {
+              "name": "description",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "quantity",
+              "type": "string",
+              "optional": false,
+              "summary": "An exact decimal string (`\"2.500\"`).",
+              "default": ""
+            },
+            {
+              "name": "unitAmount",
+              "type": "Money",
+              "optional": false,
+              "summary": "The price of one: with tax when the document's `pricesIncludeTax`, without it otherwise.",
+              "default": ""
+            },
+            {
+              "name": "taxRateBasisPoints",
+              "type": "number",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "ProviderDocument",
+          "kind": "interface",
+          "import": "@sharadox/invoice-web-library/invoicing-provider/type",
+          "signatures": ["interface ProviderDocument"],
+          "summary": "An invoice or invoice-receipt to issue.",
+          "examples": [],
+          "members": [
+            {
+              "name": "invoiceId",
+              "type": "string",
+              "optional": false,
+              "summary": "The document's id in this library, the same on every attempt: providers use it to issue a document once only\n(InvoiceXpress's `proprietary_uid`, Moloni's `our_reference`).",
+              "default": ""
+            },
+            {
+              "name": "customer",
+              "type": "InvoiceCustomer",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "lines",
+              "type": "ProviderLine[]",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "issuedOn",
+              "type": "string",
+              "optional": false,
+              "summary": "The document's date (`2027-03-29`).",
+              "default": ""
+            },
+            {
+              "name": "pricesIncludeTax",
+              "type": "boolean",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "currency",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "ProviderCreditNote",
+          "kind": "interface",
+          "import": "@sharadox/invoice-web-library/invoicing-provider/type",
+          "signatures": ["interface ProviderCreditNote extends ProviderDocument"],
+          "summary": "A credit note to issue, against a document the provider issued or one made elsewhere (by its number).",
+          "examples": [],
+          "members": [
+            {
+              "name": "credited",
+              "type": "ProviderReference | { number: string }",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "reason",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "ProviderReceipt",
+          "kind": "interface",
+          "import": "@sharadox/invoice-web-library/invoicing-provider/type",
+          "signatures": ["interface ProviderReceipt"],
+          "summary": "A receipt to issue for a payment of an invoice the provider issued.",
+          "examples": [],
+          "members": [
+            {
+              "name": "invoiceId",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "customer",
+              "type": "InvoiceCustomer",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "paid",
+              "type": "ProviderReference",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "amount",
+              "type": "Money",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "paidOn",
+              "type": "string",
+              "optional": false,
+              "summary": "The day the money arrived (`2027-03-29`).",
+              "default": ""
+            },
+            {
+              "name": "method",
+              "type": "string",
+              "optional": false,
+              "summary": "How it was paid, as payment-web-library names it (`card`, `mb-way`, `multibanco`, `bank-transfer`, `cash`, `credit`).",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "IssuedDocument",
+          "kind": "interface",
+          "import": "@sharadox/invoice-web-library/invoicing-provider/type",
+          "signatures": ["interface IssuedDocument"],
+          "summary": "A document the provider made final.",
+          "examples": [],
+          "members": [
+            {
+              "name": "externalId",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "number",
+              "type": "string",
+              "optional": false,
+              "summary": "The legal number as printed (`FR A/14`).",
+              "default": ""
+            },
+            {
+              "name": "atcud",
+              "type": "string",
+              "optional": false,
+              "summary": "The ATCUD, or `N/D` where the provider gives none.",
+              "default": ""
+            },
+            {
+              "name": "permalinkToken",
+              "type": "string",
+              "optional": true,
+              "summary": "InvoiceXpress's public token (the permalink's last part), for providers that have one.",
+              "default": ""
+            },
+            {
+              "name": "total",
+              "type": "Money",
+              "optional": false,
+              "summary": "The total and tax the provider computed: the legal document's figures, kept by this library.",
+              "default": ""
+            },
+            {
+              "name": "tax",
+              "type": "Money",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "ProviderEmail",
+          "kind": "interface",
+          "import": "@sharadox/invoice-web-library/invoicing-provider/type",
+          "signatures": ["interface ProviderEmail"],
+          "summary": "An email the provider sends with the document.",
+          "examples": [],
+          "members": [
+            {
+              "name": "to",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "subject",
+              "type": "string",
+              "optional": true,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "body",
+              "type": "string",
+              "optional": true,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "SaftPeriod",
+          "kind": "interface",
+          "import": "@sharadox/invoice-web-library/invoicing-provider/type",
+          "signatures": ["interface SaftPeriod"],
+          "summary": "A month of documents for the accountant.",
+          "examples": [],
+          "members": [
+            {
+              "name": "year",
+              "type": "number",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "month",
+              "type": "number",
+              "optional": false,
+              "summary": "1–12.",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "SaftExport",
+          "kind": "type",
+          "import": "@sharadox/invoice-web-library/invoicing-provider/type",
+          "signatures": [
+            "type SaftExport = { status: \"pending\" } | { status: \"ready\"; url: string } | { status: \"empty\" }"
+          ],
+          "summary": "The SAF-T file: still being made, ready at an address (valid for a while), or nothing to export that month.",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "InvoicingProvider",
+          "kind": "interface",
+          "import": "@sharadox/invoice-web-library/invoicing-provider/type",
+          "signatures": ["interface InvoicingProvider"],
+          "summary": "A certified invoicing service (or a stand-in), behind which this library issues every document. Each method throws\nan `InvoicingProviderError` when the provider fails or refuses; one the provider can't do throws it with\n`provider-unsupported` (and is missing from `capabilities`).\n\nAdding a provider: a module implementing this, a migration adding its table `invoice_<identifier>` (`external_id`,\n`number`, `atcud`) to the origin check, and its identifier in `INVOICE_ORIGINS` and `INVOICE_ISSUED_TABLES` (see\nthe README).",
+          "examples": [],
+          "members": [
+            {
+              "name": "identifier",
+              "type": "string",
+              "optional": false,
+              "summary": "Kebab-case, naming its table (`invoice-express` → `invoice_invoice_express`).",
+              "default": ""
+            },
+            {
+              "name": "capabilities",
+              "type": "readonly InvoicingCapability[]",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "issueInvoice",
+              "type": "(document: ProviderDocument): Promise<IssuedDocument>",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "issueInvoiceReceipt",
+              "type": "(document: ProviderDocument): Promise<IssuedDocument>",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "issueCreditNote",
+              "type": "(note: ProviderCreditNote): Promise<IssuedDocument>",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "issueReceipt",
+              "type": "(receipt: ProviderReceipt): Promise<IssuedDocument>",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "readPdf",
+              "type": "(reference: ProviderReference): Promise<Uint8Array<ArrayBufferLike> | null>",
+              "optional": false,
+              "summary": "The PDF's bytes, or null while the provider is still making it.",
+              "default": ""
+            },
+            {
+              "name": "cancel",
+              "type": "(reference: ProviderReference, reason: string): Promise<void>",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "send",
+              "type": "(reference: ProviderReference, email: ProviderEmail): Promise<void>",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "exportSaft",
+              "type": "(period: SaftPeriod): Promise<SaftExport>",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "invoicing-provider-error",
+      "summary": "",
+      "exports": [
+        {
+          "name": "InvoicingProviderError",
+          "kind": "class",
+          "import": "@sharadox/invoice-web-library/invoicing-provider-error",
+          "signatures": ["class InvoicingProviderError extends Error"],
+          "summary": "A provider's failure: its identifier (see `InvoicingProviderErrorIdentifier`), and the provider's own messages for\nlogs (never a key or a token).",
+          "examples": [
+            "throw new InvoicingProviderError(\"provider-refused\", [\"The cancellation reason is a required field\"]);"
+          ],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "isInvoicingProviderError",
+          "kind": "function",
+          "import": "@sharadox/invoice-web-library/invoicing-provider-error",
+          "signatures": ["isInvoicingProviderError(error: unknown): error is InvoicingProviderError"],
+          "summary": "Whether something thrown is an `InvoicingProviderError`.",
+          "examples": ["if (isInvoicingProviderError(error)) await recordFailure(error.identifier);"],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "InvoicingProviderErrorIdentifier",
+          "kind": "type",
+          "import": "@sharadox/invoice-web-library/invoicing-provider-error/type",
+          "signatures": [
+            "type InvoicingProviderErrorIdentifier = \"provider-unavailable\" | \"provider-authentication\" | \"provider-refused\" | \"provider-missing\" | \"provider-conflict\" | \"provider-unsupported\""
+          ],
+          "summary": "Why a provider failed, stored as the draft's `invoice_issue_failed.message_identifier` and translated by screens:\n`provider-unavailable` (network, 5xx: retried), `provider-authentication` (a wrong or expired key or token),\n`provider-refused` (the provider refused the document's data), `provider-missing` (no such document there),\n`provider-conflict` (its state doesn't allow it, or company data is missing), `provider-unsupported` (it can't do\nthat).",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "memory-provider",
+      "summary": "",
+      "exports": [
+        {
+          "name": "createMemoryInvoicingProvider",
+          "kind": "function",
+          "import": "@sharadox/invoice-web-library/memory-provider",
+          "signatures": [
+            "createMemoryInvoicingProvider(properties?: MemoryInvoicingOptions): InvoicingProvider & MemoryInvoicingProvider"
+          ],
+          "summary": "An invoicing provider in memory, for tests and previews without a provider's account: it issues every document at\nonce (once per invoice id, as the real ones, which is also its id there), numbers them `FT M/1`, `FR M/2`… with an ATCUD `MEMORY-<n>`, computes\ntotals with money-web-library, makes real one-page PDFs, and keeps everything in `documents`. Nothing it issues is a\nlegal document.",
+          "examples": [
+            "const provider = createMemoryInvoicingProvider();\nprovider.failNext(\"provider-unavailable\");"
+          ],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "MemoryDocument",
+          "kind": "interface",
+          "import": "@sharadox/invoice-web-library/memory-provider/type",
+          "signatures": ["interface MemoryDocument extends IssuedDocument"],
+          "summary": "A document the memory provider issued.",
+          "examples": [],
+          "members": [
+            {
+              "name": "kind",
+              "type": "\"invoice\" | \"invoice-receipt\" | \"receipt\" | \"credit-note\"",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "invoiceId",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "canceledReason",
+              "type": "string | null",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "sent",
+              "type": "string[]",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "MemoryInvoicingProvider",
+          "kind": "interface",
+          "import": "@sharadox/invoice-web-library/memory-provider/type",
+          "signatures": ["interface MemoryInvoicingProvider"],
+          "summary": "The memory provider, with what it issued in view and a way to make its next call fail.",
+          "examples": [],
+          "members": [
+            {
+              "name": "identifier",
+              "type": "\"memory\"",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "documents",
+              "type": "Map<string, MemoryDocument>",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "failNext",
+              "type": "(identifier: InvoicingProviderErrorIdentifier) => void",
+              "optional": false,
+              "summary": "The next call throws an `InvoicingProviderError` with this identifier.",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "MemoryInvoicingOptions",
+          "kind": "interface",
+          "import": "@sharadox/invoice-web-library/memory-provider/type",
+          "signatures": ["interface MemoryInvoicingOptions"],
+          "summary": "How the memory provider behaves.",
+          "examples": [],
+          "members": [
+            {
+              "name": "capabilities",
+              "type": "readonly InvoicingCapability[]",
+              "optional": true,
+              "summary": "What it says it can do (everything by default); the rest throws `provider-unsupported`.",
+              "default": ""
+            },
+            {
+              "name": "pdfPending",
+              "type": "number",
+              "optional": true,
+              "summary": "How many times each PDF is still being made (null) before its bytes; 0 by default.",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "moloni-grant",
+      "summary": "",
+      "exports": [
+        {
+          "name": "MOLONI_ADDRESS",
+          "kind": "constant",
+          "import": "@sharadox/invoice-web-library/moloni-grant",
+          "signatures": ["MOLONI_ADDRESS: \"https://api.moloni.pt/v1\""],
+          "summary": "Moloni's API v1 address.",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "createMoloniAuthorizationAddress",
+          "kind": "function",
+          "import": "@sharadox/invoice-web-library/moloni-grant",
+          "signatures": [
+            "createMoloniAuthorizationAddress(properties: { clientId: string; redirectUri: string }): string"
+          ],
+          "summary": "The address to send a person to so they let the application use their Moloni company (OAuth 2.0's first step, for\nweb applications): Moloni sends them back to `redirectUri` with `?code=…`, for `requestMoloniTokens`.",
+          "examples": [
+            "redirect(createMoloniAuthorizationAddress({ clientId, redirectUri: \"https://platform.example.com/moloni\" }));"
+          ],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "requestMoloniTokens",
+          "kind": "function",
+          "import": "@sharadox/invoice-web-library/moloni-grant",
+          "signatures": [
+            "requestMoloniTokens(properties: MoloniDeveloper, grant: { code: string; redirectUri: string } | { refreshToken: string }): Promise<MoloniTokens>"
+          ],
+          "summary": "Moloni's tokens, for an authorization code (`{ code, redirectUri }`, the web flow) or a refresh token\n(`{ refreshToken }`, before the access token's hour is over): a GET to `/grant/`, as Moloni documents it. A refused\ngrant (Moloni answers 400 with `error` and `error_description`) throws `provider-authentication`.",
+          "examples": ["const tokens = await requestMoloniTokens({ clientId, clientSecret }, { code, redirectUri });"],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "MoloniTokens",
+          "kind": "interface",
+          "import": "@sharadox/invoice-web-library/moloni-grant/type",
+          "signatures": ["interface MoloniTokens"],
+          "summary": "Moloni's tokens: the access token (an hour) and the refresh token (14 days), and when the access token expires (milliseconds since 1970).",
+          "examples": [],
+          "members": [
+            {
+              "name": "accessToken",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "refreshToken",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "expiresAt",
+              "type": "number",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "MoloniTokenStore",
+          "kind": "interface",
+          "import": "@sharadox/invoice-web-library/moloni-grant/type",
+          "signatures": ["interface MoloniTokenStore"],
+          "summary": "Where the application keeps Moloni's tokens between requests (they are secrets: an encrypted row, or the\ncredentials store). The provider reads them before each request and writes the new pair after every refresh;\na refresh token unused for 14 days expires, and then a person signs in to Moloni again.",
+          "examples": [],
+          "members": [
+            {
+              "name": "read",
+              "type": "() => Promise<MoloniTokens>",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "write",
+              "type": "(tokens: MoloniTokens) => Promise<void>",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "MoloniDeveloper",
+          "kind": "interface",
+          "import": "@sharadox/invoice-web-library/moloni-grant/type",
+          "signatures": ["interface MoloniDeveloper"],
+          "summary": "The developer credentials of a Moloni application (Moloni's Área de Cliente: Developer ID, Client Secret, Redirect URI).",
+          "examples": [],
+          "members": [
+            {
+              "name": "clientId",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "clientSecret",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "baseUrl",
+              "type": "string",
+              "optional": true,
+              "summary": "Moloni's API address; `https://api.moloni.pt/v1` by default.",
+              "default": ""
+            },
+            {
+              "name": "fetch",
+              "type": "{ (input: RequestInfo | URL, init?: RequestInit): Promise<Response>; (input: string | Request | URL, init?: RequestInit): Promise<Response> }",
+              "optional": true,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "now",
+              "type": "() => number",
+              "optional": true,
+              "summary": "The clock, for when tokens expire; `Date.now` by default.",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "moloni-provider",
+      "summary": "",
+      "exports": [
+        {
+          "name": "createMoloniProvider",
+          "kind": "function",
+          "import": "@sharadox/invoice-web-library/moloni-provider",
+          "signatures": ["createMoloniProvider(options: MoloniOptions): InvoicingProvider"],
+          "summary": "The Moloni provider (API v1, a certified Portuguese invoicing service, OAuth 2.0): invoices, invoice-receipts and\ncredit notes are inserted closed (`status: 1`) with the library's invoice id as `our_reference`, looked for first so\na retry never issues twice; receipts settle an invoice; PDFs come from `documents/getPDFLink`, cancellations from\n`documents/documentCancel`. Clients are found by tax number and the Party's code, else made. The access token is\nrefreshed through the token store before it expires.\n\nWhat Moloni's API doesn't do, so `capabilities` leaves out: sending a document by email (the application sends the\nPDF itself) and the SAF-T export (made in Moloni). Its documented answers name no ATCUD (`N/D` unless one comes) and\nno line ids for credit notes (`document_product_id`, read when present; without it a credit note is\n`provider-unsupported`), and receipts carry no reference to find them again after a lost answer.",
+          "examples": [
+            "const provider = createMoloniProvider({ clientId, clientSecret, companyId: 5, tokens, documentSetId: 1, productId: 1,\n  taxIds: { 2300: 1 }, paymentMethodIds: { card: 1 }, customer: { languageId: 1, maturityDateId: 1, paymentMethodId: 1 } });"
+          ],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "MoloniOptions",
+          "kind": "interface",
+          "import": "@sharadox/invoice-web-library/moloni-provider/type",
+          "signatures": ["interface MoloniOptions extends MoloniDeveloper"],
+          "summary": "How a Moloni company issues documents. Every `*_id` is one of the company's own records, read once from Moloni's\nendpoints (`documentSets/getAll`, `products/getAll`, `taxes/getAll`, `paymentMethods/getAll`,\n`maturityDates/getAll`, `languages/getAll`, `countries/getAll`).",
+          "examples": [],
+          "members": [
+            {
+              "name": "companyId",
+              "type": "number",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "tokens",
+              "type": "MoloniTokenStore",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "documentSetId",
+              "type": "number",
+              "optional": false,
+              "summary": "The series (document set) of every document.",
+              "default": ""
+            },
+            {
+              "name": "productId",
+              "type": "number",
+              "optional": false,
+              "summary": "The product every line is issued under (a service; Moloni needs one per line), with the line's text as its name.",
+              "default": ""
+            },
+            {
+              "name": "taxIds",
+              "type": "Record<number, number>",
+              "optional": false,
+              "summary": "The company's VAT taxes by rate in basis points (`{ 2300: 1999, 1300: 2000, 600: 2001 }`).",
+              "default": ""
+            },
+            {
+              "name": "exemptionReason",
+              "type": "string",
+              "optional": true,
+              "summary": "The exemption reason (`M07`…) of lines at 0%, which Moloni requires on them.",
+              "default": ""
+            },
+            {
+              "name": "paymentMethodIds",
+              "type": "Record<string, number>",
+              "optional": false,
+              "summary": "Payment methods (payment-web-library's, `card`, `mb-way`…) as the company's `payment_method_id`s; receipts need theirs.",
+              "default": ""
+            },
+            {
+              "name": "customer",
+              "type": "{ languageId: number; maturityDateId: number; paymentMethodId: number; countryIds?: Record<string, number> }",
+              "optional": false,
+              "summary": "What a new client is made with.",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "provider-amount",
+      "summary": "",
+      "exports": [
+        {
+          "name": "readProviderAmount",
+          "kind": "function",
+          "import": "@sharadox/invoice-web-library/provider-amount",
+          "signatures": ["readProviderAmount(value: string | number, currency: string): Money"],
+          "summary": "An amount a provider wrote in major units (`221.4`, `\"221.40\"`), as Money in minor units, rounded half up.",
+          "examples": ["readProviderAmount(221.4, \"EUR\"); // { amount: 22140, currency: \"EUR\" }"],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "writeProviderAmount",
+          "kind": "function",
+          "import": "@sharadox/invoice-web-library/provider-amount",
+          "signatures": ["writeProviderAmount(money: Money): number"],
+          "summary": "Money as the number in major units providers' JSON takes (`12.3` for €12.30).",
+          "examples": ["writeProviderAmount(createMoney(1230, \"EUR\")); // 12.3"],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "countryName",
+          "kind": "function",
+          "import": "@sharadox/invoice-web-library/provider-amount",
+          "signatures": ["countryName(countryCode: string): string"],
+          "summary": "A country's English name from its ISO 3166-1 code, as providers' client records take it (`PT` → `Portugal`).",
+          "examples": ["countryName(\"PT\"); // \"Portugal\""],
+          "members": [],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "provider-call",
+      "summary": "",
+      "exports": [
+        {
+          "name": "callProvider",
+          "kind": "function",
+          "import": "@sharadox/invoice-web-library/provider-call",
+          "signatures": ["callProvider(work: () => Promise<Result>): Promise<Result>"],
+          "summary": "Runs a provider call, its failure answered as a refusal with the same identifier (`provider-unavailable`,\n`provider-refused`…), so an operation answers `{ refused }` as for any other.",
+          "examples": ["await callProvider(() => provider.cancel(reference, reason));"],
+          "members": [],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "recorded-provider",
+      "summary": "",
+      "exports": [
+        {
+          "name": "createRecordedInvoicingProvider",
+          "kind": "function",
+          "import": "@sharadox/invoice-web-library/recorded-provider",
+          "signatures": ["createRecordedInvoicingProvider(): InvoicingProvider"],
+          "summary": "The provider of a company whose invoices are made elsewhere (Sage 50c, a desktop program no web platform can\ndrive): it issues nothing and can do nothing (`capabilities` is empty). Finance records each document made there,\nwith its number, ATCUD and PDF (`recordInvoice`); the platform lists payments still to invoice, emails the PDFs\nitself, and the accountant takes the SAF-T from the other program.",
+          "examples": [
+            "const provider = process.env.INVOICE_EXPRESS_API_KEY ? createInvoiceExpressProvider({ apiKey }) : createRecordedInvoicingProvider();"
+          ],
+          "members": [],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "saft-export",
+      "summary": "",
+      "exports": [
+        {
+          "name": "exportSaft",
+          "kind": "function",
+          "import": "@sharadox/invoice-web-library/saft-export",
+          "signatures": ["exportSaft(properties: SaftPeriod, options: InvoiceOptions): Promise<SaftExport>"],
+          "summary": "The SAF-T (PT) file of a month, for the accountant, from the provider: `pending` while it is made (ask again),\n`ready` with its address, or `empty`. Months from 2015 to the current one. Refusals: `period-invalid`,\n`provider-unsupported` (the file comes from wherever the documents are made: Sage, Moloni's own screens).",
+          "examples": ["const saft = await exportSaft({ year: 2027, month: 3 }, options);"],
+          "members": [],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "test-invoice-database",
+      "summary": "",
+      "exports": [
+        {
+          "name": "createTestInvoiceDatabase",
+          "kind": "function",
+          "import": "@sharadox/invoice-web-library/test-invoice-database",
+          "signatures": [
+            "createTestInvoiceDatabase(properties?: { now?: () => number }): Promise<TestInvoiceDatabase>"
+          ],
+          "summary": "A Postgres in memory (PGlite) with the invoice tables migrated into `platform`, file-web-library's tables beside\nthem (for the PDFs), the connection looking there first, a memory storage, and a stand-in for the account system's\n`account.application_account`: for this library's tests, and for any application's tests of invoices. Needs\n`@electric-sql/pglite`.",
+          "examples": [
+            "const memory = await createTestInvoiceDatabase();\nconst invoice = await recordInvoice(memory.database, input, memory.files);\nawait memory.close();"
+          ],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "InvoiceFileDatabase",
+          "kind": "type",
+          "import": "@sharadox/invoice-web-library/test-invoice-database/type",
+          "signatures": ["type InvoiceFileDatabase = InvoiceDatabase & FileDatabase"],
+          "summary": "The invoice tables and file-web-library's, in one schema.",
+          "examples": [],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "TestInvoiceDatabase",
+          "kind": "interface",
+          "import": "@sharadox/invoice-web-library/test-invoice-database/type",
+          "signatures": ["interface TestInvoiceDatabase extends MemoryDatabase<InvoiceFileDatabase>"],
+          "summary": "A migrated invoice database in memory, with file-web-library's tables, a memory storage and a stand-in for the account system's actors.",
+          "examples": [],
+          "members": [
+            {
+              "name": "files",
+              "type": "FileServer<InvoiceFileDatabase>",
+              "optional": false,
+              "summary": "The files' side: this database, a memory storage, branch `development`, area `platform`.",
+              "default": ""
+            },
+            {
+              "name": "storage",
+              "type": "MemoryFileStorage",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "createActor",
+              "type": "() => Promise<string>",
+              "optional": false,
+              "summary": "Adds a row to the stand-in `account.application_account` (whoever acts, for the audit columns), returning its id.",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "test-invoice-express",
+      "summary": "",
+      "exports": [
+        {
+          "name": "createTestInvoiceExpress",
+          "kind": "function",
+          "import": "@sharadox/invoice-web-library/test-invoice-express",
+          "signatures": ["createTestInvoiceExpress(properties?: TestInvoiceExpressOptions): TestInvoiceExpress"],
+          "summary": "A stand-in for InvoiceXpress's API v3, for tests: a `fetch` answering the documented requests with the documented\nanswers (bodies, wrappers, statuses: 201 drafts, `change-state`, partial payments with `Idempotency-Key`, the PDF and\nSAF-T's 202 then 200, `send`, 401, 404 and 422 errors), keeping its documents in memory, never calling the network.\n`requests` lists every call (the address without its `api_key`); `failNext` makes the next call answer a status.",
+          "examples": [
+            "const invoiceExpress = createTestInvoiceExpress();\nconst provider = createInvoiceExpressProvider({ apiKey: \"test\", fetch: invoiceExpress.fetch });"
+          ],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "TestInvoiceExpressOptions",
+          "kind": "interface",
+          "import": "@sharadox/invoice-web-library/test-invoice-express/type",
+          "signatures": ["interface TestInvoiceExpressOptions"],
+          "summary": "How the stand-in behaves.",
+          "examples": [],
+          "members": [
+            {
+              "name": "apiKey",
+              "type": "string",
+              "optional": true,
+              "summary": "The key it accepts (others answer 401); `test` by default.",
+              "default": ""
+            },
+            {
+              "name": "pdfPending",
+              "type": "number",
+              "optional": true,
+              "summary": "How many times each PDF answers 202 (being generated) before its address; 0 by default.",
+              "default": ""
+            },
+            {
+              "name": "saftPending",
+              "type": "number",
+              "optional": true,
+              "summary": "How many SAF-T requests answer 202 before the file; 1 by default (the API is asynchronous).",
+              "default": ""
+            },
+            {
+              "name": "saftEmpty",
+              "type": "boolean",
+              "optional": true,
+              "summary": "Whether the month has no documents to export.",
+              "default": ""
+            },
+            {
+              "name": "atcud",
+              "type": "boolean",
+              "optional": true,
+              "summary": "Whether final documents get an ATCUD (false: an account whose series wasn't communicated to the Tax Authority).",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "TestInvoiceExpressDocument",
+          "kind": "interface",
+          "import": "@sharadox/invoice-web-library/test-invoice-express/type",
+          "signatures": ["interface TestInvoiceExpressDocument"],
+          "summary": "A document the stand-in keeps.",
+          "examples": [],
+          "members": [
+            {
+              "name": "id",
+              "type": "number",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "segment",
+              "type": "string",
+              "optional": false,
+              "summary": "Its path segment (`invoices`, `invoice_receipts`, `credit_notes`, `receipts`).",
+              "default": ""
+            },
+            {
+              "name": "type",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "status",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "sequenceNumber",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "atcud",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "token",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "date",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "clientName",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "items",
+              "type": "unknown[]",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "beforeTaxes",
+              "type": "number",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "taxes",
+              "type": "number",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "total",
+              "type": "number",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "proprietaryUid",
+              "type": "string | null",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "cancelReason",
+              "type": "string | null",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "body",
+              "type": "Record<string, unknown>",
+              "optional": false,
+              "summary": "The body it was created with (the wrapper's content, or the partial payment).",
+              "default": ""
+            },
+            {
+              "name": "ownerId",
+              "type": "number | null",
+              "optional": false,
+              "summary": "The document it is issued against (a credit note's invoice, a receipt's).",
+              "default": ""
+            },
+            {
+              "name": "sent",
+              "type": "Record<string, unknown>[]",
+              "optional": true,
+              "summary": "The emails sent with it.",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "TestInvoiceExpress",
+          "kind": "interface",
+          "import": "@sharadox/invoice-web-library/test-invoice-express/type",
+          "signatures": ["interface TestInvoiceExpress"],
+          "summary": "The stand-in: its `fetch`, what it was asked, its documents, and a way to make it fail.",
+          "examples": [],
+          "members": [
+            {
+              "name": "fetch",
+              "type": "{ (input: RequestInfo | URL, init?: RequestInit): Promise<Response>; (input: string | Request | URL, init?: RequestInit): Promise<Response> }",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "requests",
+              "type": "{ method: string; url: string; headers: Record<string, string>; body: unknown }[]",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "documents",
+              "type": "Map<number, TestInvoiceExpressDocument>",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "failNext",
+              "type": "(status: number, body?: unknown) => void",
+              "optional": false,
+              "summary": "The next request answers this status and body (InvoiceXpress's 500 error by default).",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "test-invoice-options",
+      "summary": "",
+      "exports": [
+        {
+          "name": "createTestInvoiceOptions",
+          "kind": "function",
+          "import": "@sharadox/invoice-web-library/test-invoice-options",
+          "signatures": [
+            "createTestInvoiceOptions(memory: Pick<TestInvoiceDatabase, \"files\">, overrides?: Partial<InvoiceOptions>): InvoiceOptions & { events: InvoiceEvent[] }"
+          ],
+          "summary": "Invoice options for tests: euros with prices including tax in Lisbon, the memory provider, every client \"Ana\nSilva\", the test database's file storage, a clock at 2027-03-29 10:00 UTC, and the events kept in `events`; anything\ngiven replaces its default.",
+          "examples": [
+            "const options = createTestInvoiceOptions(memory);\nawait issueInvoice(memory.database, plan, options);"
+          ],
+          "members": [],
+          "deprecated": null
+        }
+      ]
+    },
+    {
+      "name": "test-moloni",
+      "summary": "",
+      "exports": [
+        {
+          "name": "createTestMoloni",
+          "kind": "function",
+          "import": "@sharadox/invoice-web-library/test-moloni",
+          "signatures": ["createTestMoloni(properties?: TestMoloniOptions): TestMoloni"],
+          "summary": "A stand-in for Moloni's API v1, for tests: a `fetch` answering the documented requests with the documented answers\n(the `/grant/` tokens and their 400 errors, `customers/getByVat` and `insert`, each document class's `insert` and\n`getOne`, `documents/getPDFLink` and `documentCancel`, data errors as Moloni's `[code, description]` list), keeping\nits records in memory, never calling the network. `requests` lists every call (without tokens); `failNext` makes the\nnext call answer a status.",
+          "examples": [
+            "const moloni = createTestMoloni();\nconst provider = createMoloniProvider({ ...settings, fetch: moloni.fetch, tokens: moloni.tokens });"
+          ],
+          "members": [],
+          "deprecated": null
+        },
+        {
+          "name": "TestMoloniOptions",
+          "kind": "interface",
+          "import": "@sharadox/invoice-web-library/test-moloni/type",
+          "signatures": ["interface TestMoloniOptions"],
+          "summary": "How the stand-in behaves.",
+          "examples": [],
+          "members": [
+            {
+              "name": "clientId",
+              "type": "string",
+              "optional": true,
+              "summary": "The developer credentials it accepts; `developer` and `secret` by default.",
+              "default": ""
+            },
+            {
+              "name": "clientSecret",
+              "type": "string",
+              "optional": true,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "now",
+              "type": "() => number",
+              "optional": true,
+              "summary": "The clock of its tokens.",
+              "default": ""
+            },
+            {
+              "name": "productIds",
+              "type": "boolean",
+              "optional": true,
+              "summary": "Whether `getOne` gives each line's `document_product_id` (undocumented); true by default.",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "TestMoloniDocument",
+          "kind": "interface",
+          "import": "@sharadox/invoice-web-library/test-moloni/type",
+          "signatures": ["interface TestMoloniDocument"],
+          "summary": "A document the stand-in keeps.",
+          "examples": [],
+          "members": [
+            {
+              "name": "id",
+              "type": "number",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "className",
+              "type": "string",
+              "optional": false,
+              "summary": "Its class (`invoices`, `invoiceReceipts`, `creditNotes`, `receipts`).",
+              "default": ""
+            },
+            {
+              "name": "number",
+              "type": "number",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "date",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "customerId",
+              "type": "number",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "ourReference",
+              "type": "string",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "status",
+              "type": "number",
+              "optional": false,
+              "summary": "0 draft, 1 closed, 2 canceled.",
+              "default": ""
+            },
+            {
+              "name": "gross",
+              "type": "number",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "taxes",
+              "type": "number",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "products",
+              "type": "unknown[]",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "associated",
+              "type": "unknown[]",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "payments",
+              "type": "unknown[]",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "body",
+              "type": "Record<string, unknown>",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "canceledReason",
+              "type": "string | null",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        },
+        {
+          "name": "TestMoloni",
+          "kind": "interface",
+          "import": "@sharadox/invoice-web-library/test-moloni/type",
+          "signatures": ["interface TestMoloni"],
+          "summary": "The stand-in: its `fetch`, a token store holding its current tokens, what it was asked and what it keeps.",
+          "examples": [],
+          "members": [
+            {
+              "name": "fetch",
+              "type": "{ (input: RequestInfo | URL, init?: RequestInit): Promise<Response>; (input: string | Request | URL, init?: RequestInit): Promise<Response> }",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "tokens",
+              "type": "MoloniTokenStore",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "expireToken",
+              "type": "() => void",
+              "optional": false,
+              "summary": "Makes the stored access token expired, so the provider refreshes it.",
+              "default": ""
+            },
+            {
+              "name": "requests",
+              "type": "{ method: string; url: string; headers: Record<string, string>; body: unknown }[]",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "documents",
+              "type": "Map<number, TestMoloniDocument>",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "customers",
+              "type": "{ customer_id: number; number: string; vat: string; name: string; body: Record<string, unknown> }[]",
+              "optional": false,
+              "summary": "",
+              "default": ""
+            },
+            {
+              "name": "failNext",
+              "type": "(status: number, body?: unknown) => void",
+              "optional": false,
+              "summary": "The next request answers this status and body.",
+              "default": ""
+            }
+          ],
+          "deprecated": null
+        }
+      ]
+    }
+  ]
+}
